@@ -142,6 +142,7 @@ import paymium from  './src/paymium.js'
 import phemex from  './src/phemex.js'
 import poloniex from  './src/poloniex.js'
 import probit from  './src/probit.js'
+import thalex from  './src/thalex.js'
 import timex from  './src/timex.js'
 import tokocrypto from  './src/tokocrypto.js'
 import toobit from  './src/toobit.js'
@@ -226,6 +227,7 @@ import paradexPro from  './src/pro/paradex.js'
 import phemexPro from  './src/pro/phemex.js'
 import poloniexPro from  './src/pro/poloniex.js'
 import probitPro from  './src/pro/probit.js'
+import thalexPro from  './src/pro/thalex.js'
 import toobitPro from  './src/pro/toobit.js'
 import upbitPro from  './src/pro/upbit.js'
 import whitebitPro from  './src/pro/whitebit.js'
@@ -330,6 +332,7 @@ const exchanges = {
     'phemex':                 phemex,
     'poloniex':               poloniex,
     'probit':                 probit,
+    'thalex':                 thalex,
     'timex':                  timex,
     'tokocrypto':             tokocrypto,
     'toobit':                 toobit,
@@ -414,6 +417,7 @@ const pro = {
     'phemex':                 phemexPro,
     'poloniex':               poloniexPro,
     'probit':                 probitPro,
+    'thalex':                 thalexPro,
     'toobit':                 toobitPro,
     'upbit':                  upbitPro,
     'whitebit':               whitebitPro,
@@ -660,6 +664,7 @@ export {
     phemex,
     poloniex,
     probit,
+    thalex,
     timex,
     tokocrypto,
     toobit,

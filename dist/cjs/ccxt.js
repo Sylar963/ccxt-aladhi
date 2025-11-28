@@ -104,6 +104,7 @@ var paymium = require('./src/paymium.js');
 var phemex = require('./src/phemex.js');
 var poloniex = require('./src/poloniex.js');
 var probit = require('./src/probit.js');
+var thalex = require('./src/thalex.js');
 var timex = require('./src/timex.js');
 var tokocrypto = require('./src/tokocrypto.js');
 var toobit = require('./src/toobit.js');
@@ -185,6 +186,7 @@ var paradex$1 = require('./src/pro/paradex.js');
 var phemex$1 = require('./src/pro/phemex.js');
 var poloniex$1 = require('./src/pro/poloniex.js');
 var probit$1 = require('./src/pro/probit.js');
+var thalex$1 = require('./src/pro/thalex.js');
 var toobit$1 = require('./src/pro/toobit.js');
 var upbit$1 = require('./src/pro/upbit.js');
 var whitebit$1 = require('./src/pro/whitebit.js');
@@ -293,6 +295,7 @@ const exchanges = {
     'phemex': phemex["default"],
     'poloniex': poloniex["default"],
     'probit': probit["default"],
+    'thalex': thalex["default"],
     'timex': timex["default"],
     'tokocrypto': tokocrypto["default"],
     'toobit': toobit["default"],
@@ -376,6 +379,7 @@ const pro = {
     'phemex': phemex$1["default"],
     'poloniex': poloniex$1["default"],
     'probit': probit$1["default"],
+    'thalex': thalex$1["default"],
     'toobit': toobit$1["default"],
     'upbit': upbit$1["default"],
     'whitebit': whitebit$1["default"],
@@ -530,6 +534,7 @@ exports.paymium = paymium["default"];
 exports.phemex = phemex["default"];
 exports.poloniex = poloniex["default"];
 exports.probit = probit["default"];
+exports.thalex = thalex["default"];
 exports.timex = timex["default"];
 exports.tokocrypto = tokocrypto["default"];
 exports.toobit = toobit["default"];

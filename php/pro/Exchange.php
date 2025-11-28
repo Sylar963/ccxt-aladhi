@@ -88,6 +88,7 @@ Exchange::$exchanges = array(
     'phemex',
     'poloniex',
     'probit',
+    'thalex',
     'toobit',
     'upbit',
     'whitebit',

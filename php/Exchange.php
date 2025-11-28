@@ -434,6 +434,7 @@ class Exchange {
         'phemex',
         'poloniex',
         'probit',
+        'thalex',
         'timex',
         'tokocrypto',
         'toobit',

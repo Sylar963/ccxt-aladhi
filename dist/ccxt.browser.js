@@ -1463,6 +1463,23 @@ class Exchange extends _base_Exchange_js__WEBPACK_IMPORTED_MODULE_0__/* .Exchang
 
 /***/ }),
 
+/***/ 4697:
+/***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
+
+"use strict";
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   A: () => (__WEBPACK_DEFAULT_EXPORT__)
+/* harmony export */ });
+/* harmony import */ var _base_Exchange_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(2961);
+// -------------------------------------------------------------------------------
+
+class Exchange extends _base_Exchange_js__WEBPACK_IMPORTED_MODULE_0__/* .Exchange */ .k {
+}
+/* harmony default export */ const __WEBPACK_DEFAULT_EXPORT__ = (Exchange);
+
+
+/***/ }),
+
 /***/ 334:
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
@@ -355195,6 +355212,763 @@ class probit extends _probit_js__WEBPACK_IMPORTED_MODULE_0__/* ["default"] */ .A
 
 /***/ }),
 
+/***/ 344:
+/***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
+
+"use strict";
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   A: () => (/* binding */ thalex)
+/* harmony export */ });
+/* harmony import */ var _thalex_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(8952);
+/* harmony import */ var _base_errors_js__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(2079);
+/* harmony import */ var _base_functions_rsa_js__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(5354);
+/* harmony import */ var _static_dependencies_noble_hashes_sha512_js__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(7481);
+/* harmony import */ var _base_ws_Cache_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(2931);
+//  ---------------------------------------------------------------------------
+
+
+
+
+
+//  ---------------------------------------------------------------------------
+class thalex extends _thalex_js__WEBPACK_IMPORTED_MODULE_0__/* ["default"] */ .A {
+    describe() {
+        return this.deepExtend(super.describe(), {
+            'has': {
+                'ws': true,
+                'watchBalance': true,
+                'watchTicker': true,
+                'watchTickers': false,
+                'watchBidsAsks': false,
+                'watchTrades': true,
+                'watchTradesForSymbols': false,
+                'watchMyTrades': true,
+                'watchOrders': true,
+                'watchOrderBook': true,
+                'watchOrderBookForSymbols': false,
+                'watchOHLCV': true,
+                'watchOHLCVForSymbols': false,
+            },
+            'urls': {
+                'api': {
+                    'ws': 'wss://thalex.com/ws/api/v2',
+                },
+                'test': {
+                    'ws': 'wss://testnet.thalex.com/ws/api/v2',
+                },
+            },
+            'options': {
+                'ws': {
+                    'timeframes': {
+                        '1m': '1m',
+                        '5m': '5m',
+                        '15m': '15m',
+                        '30m': '30m',
+                        '1h': '1h',
+                        '1d': '1d',
+                        '1w': '1w',
+                    },
+                },
+                'watchOrderBook': {
+                    'depth': 'full', // 'full' or numeric depth
+                },
+            },
+            'streaming': {
+            // Streaming configuration will be added as needed
+            },
+        });
+    }
+    requestId() {
+        const requestId = this.sum(this.safeInteger(this.options, 'requestId', 0), 1);
+        this.options['requestId'] = requestId;
+        return requestId;
+    }
+    /**
+     * @method
+     * @name thalex#authenticate
+     * @description authenticates the user to access private WebSocket channels using JWT RS512
+     * @see https://thalex.com/docs/#public-login
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} authentication result
+     */
+    async authenticate(params = {}) {
+        const url = this.urls['api']['ws'];
+        const client = this.client(url);
+        const messageHash = 'authenticated';
+        // Check if already authenticated (avoid redundant authentication)
+        let future = this.safeValue(client.subscriptions, messageHash);
+        if (future === undefined) {
+            this.checkRequiredCredentials();
+            const requestId = this.requestId();
+            // 1. Build JWT payload with issued-at timestamp
+            const payload = {
+                'iat': this.seconds(), // Unix timestamp in seconds
+            };
+            // 2. Build JWT header options with 'kid' (API key ID)
+            const headerOpts = {
+                'kid': this.apiKey, // API key ID goes in JWT header
+            };
+            // 3. Generate JWT token with RS512 algorithm
+            //    Parameters: (payload, privateKey, hashFunction, isRSA=true, headerOptions)
+            const jwtToken = (0,_base_functions_rsa_js__WEBPACK_IMPORTED_MODULE_1__/* .jwt */ .a)(payload, this.encode(this.secret), // RSA private key (PEM format)
+            _static_dependencies_noble_hashes_sha512_js__WEBPACK_IMPORTED_MODULE_2__/* .sha512 */ .Zf, // SHA-512 hash function
+            true, // isRSA = true for RS512
+            headerOpts // Include 'kid' in JWT header
+            );
+            // 4. Build JSON-RPC 2.0 request
+            const request = {
+                'jsonrpc': '2.0',
+                'id': requestId,
+                'method': 'public/login',
+                'params': {
+                    'token': jwtToken,
+                },
+            };
+            // 5. Send authentication request via WebSocket and cache the promise
+            future = await this.watch(url, messageHash, this.extend(request, params), messageHash);
+            client.subscriptions[messageHash] = future;
+        }
+        return future;
+    }
+    /**
+     * @method
+     * @name thalex#watchTicker
+     * @see https://thalex.com/docs/#public-ticker
+     * @description watches a price ticker, a statistical calculation with the information calculated over the past 24 hours for a specific market
+     * @param {string} symbol unified symbol of the market to fetch the ticker for
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} a [ticker structure]{@link https://docs.ccxt.com/#/?id=ticker-structure}
+     */
+    async watchTicker(symbol, params = {}) {
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const marketId = market['id'];
+        const url = this.urls['api']['ws'];
+        // Channel format: ticker.{INSTRUMENT}.100ms (works for all market types: perpetuals, options, futures)
+        const channel = 'ticker.' + marketId + '.100ms';
+        const messageHash = 'ticker::' + symbol;
+        const request = {
+            'jsonrpc': '2.0',
+            'id': this.requestId(),
+            'method': 'public/subscribe',
+            'params': {
+                'channels': [channel],
+            },
+        };
+        return await this.watch(url, messageHash, request, messageHash);
+    }
+    /**
+     * @method
+     * @name thalex#watchOrderBook
+     * @see https://thalex.com/docs/#public-book
+     * @description watches information on open orders with bid (buy) and ask (sell) prices, volumes and other data
+     * @param {string} symbol unified symbol of the market to fetch the order book for
+     * @param {int} [limit] the maximum amount of order book entries to return
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} A dictionary of [order book structures]{@link https://docs.ccxt.com/#/?id=order-book-structure} indexed by market symbols
+     */
+    async watchOrderBook(symbol, limit = undefined, params = {}) {
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const marketId = market['id'];
+        const url = this.urls['api']['ws'];
+        // Channel format: book.{INSTRUMENT}.100ms (works for all market types: perpetuals, options, futures)
+        const channel = 'book.' + marketId + '.100ms';
+        const messageHash = 'orderbook::' + symbol;
+        const request = {
+            'jsonrpc': '2.0',
+            'id': this.requestId(),
+            'method': 'public/subscribe',
+            'params': {
+                'channels': [channel],
+            },
+        };
+        const orderbook = await this.watch(url, messageHash, request, messageHash);
+        return orderbook.limit();
+    }
+    /**
+     * @method
+     * @name thalex#watchTrades
+     * @see https://thalex.com/docs/#public-trades
+     * @description watches information on multiple trades made in a market
+     * @param {string} symbol unified market symbol of the market trades were made in
+     * @param {int} [since] the earliest time in ms to fetch trades for
+     * @param {int} [limit] the maximum number of trade structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object[]} a list of [trade structures]{@link https://docs.ccxt.com/#/?id=trade-structure}
+     */
+    async watchTrades(symbol, since = undefined, limit = undefined, params = {}) {
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const marketId = market['id'];
+        // Initialize trades cache if needed
+        if (this.trades[symbol] === undefined) {
+            const cacheLimit = this.safeInteger(this.options, 'tradesLimit', 1000);
+            this.trades[symbol] = new _base_ws_Cache_js__WEBPACK_IMPORTED_MODULE_3__/* .ArrayCache */ .I3(cacheLimit);
+        }
+        // Channel format: trades.{INSTRUMENT}.raw (works for all market types)
+        const channel = 'trades.' + marketId + '.raw';
+        const messageHash = 'trades::' + symbol;
+        const url = this.urls['api']['ws'];
+        const request = {
+            'jsonrpc': '2.0',
+            'id': this.requestId(),
+            'method': 'public/subscribe',
+            'params': {
+                'channels': [channel],
+            },
+        };
+        const trades = await this.watch(url, messageHash, request, messageHash);
+        // Apply filtering
+        if (this.newUpdates) {
+            limit = trades.getLimit(symbol, limit);
+        }
+        return this.filterBySinceLimit(trades, since, limit, 'timestamp', true);
+    }
+    /**
+     * @method
+     * @name thalex#watchOHLCV
+     * @see https://thalex.com/docs/#tag/subs_market_data
+     * @description watches historical candlestick data containing the open, high, low, close price, and the volume of a market
+     * @param {string} symbol unified symbol of the market to fetch OHLCV data for
+     * @param {string} timeframe the length of time each candle represents (1m, 5m, 15m, 30m, 1h, 1d, 1w)
+     * @param {int} [since] timestamp in ms of the earliest candle to fetch
+     * @param {int} [limit] the maximum amount of candles to fetch
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {int[][]} A list of candles ordered as timestamp, open, high, low, close, volume
+     */
+    async watchOHLCV(symbol, timeframe = '1m', since = undefined, limit = undefined, params = {}) {
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const marketId = market['id'];
+        // Map CCXT timeframe to THALEX timeframe
+        const timeframes = this.safeValue(this.options, 'ws', {})['timeframes'];
+        const interval = this.safeString(timeframes, timeframe, timeframe);
+        const url = this.urls['api']['ws'];
+        // Channel format: chart.{INSTRUMENT}.{TIMEFRAME} (e.g., chart.BTC-PERPETUAL.1m)
+        const channel = 'chart.' + marketId + '.' + interval;
+        const messageHash = 'ohlcv::' + symbol + '::' + timeframe;
+        const request = {
+            'jsonrpc': '2.0',
+            'id': this.requestId(),
+            'method': 'public/subscribe',
+            'params': {
+                'channels': [channel],
+            },
+        };
+        const ohlcv = await this.watch(url, messageHash, request, messageHash);
+        if (this.newUpdates) {
+            limit = ohlcv.getLimit(symbol, limit);
+        }
+        return this.filterBySinceLimit(ohlcv, since, limit, 0, true);
+    }
+    /**
+     * @method
+     * @name thalex#watchBalance
+     * @see https://thalex.com/docs/#private-portfolio
+     * @description watch balance and get the amount of funds available for trading or funds locked in orders
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} a [balance structure]{@link https://docs.ccxt.com/#/?id=balance-structure}
+     */
+    async watchBalance(params = {}) {
+        throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_4__.NotSupported(this.id + ' watchBalance() is not yet implemented');
+    }
+    /**
+     * @method
+     * @name thalex#watchOrders
+     * @see https://thalex.com/docs/#private-open_orders
+     * @description watches information on multiple orders made by the user
+     * @param {string} symbol unified market symbol of the market orders were made in
+     * @param {int} [since] the earliest time in ms to fetch orders for
+     * @param {int} [limit] the maximum number of order structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object[]} a list of [order structures]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async watchOrders(symbol = undefined, since = undefined, limit = undefined, params = {}) {
+        throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_4__.NotSupported(this.id + ' watchOrders() is not yet implemented');
+    }
+    /**
+     * @method
+     * @name thalex#watchMyTrades
+     * @see https://thalex.com/docs/#private-trade_history
+     * @description watches information on multiple trades made by the user
+     * @param {string} symbol unified market symbol of the market trades were made in
+     * @param {int} [since] the earliest time in ms to fetch trades for
+     * @param {int} [limit] the maximum number of trade structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object[]} a list of [trade structures]{@link https://docs.ccxt.com/#/?id=trade-structure}
+     */
+    async watchMyTrades(symbol = undefined, since = undefined, limit = undefined, params = {}) {
+        throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_4__.NotSupported(this.id + ' watchMyTrades() is not yet implemented');
+    }
+    handleMessage(client, message) {
+        //
+        // JSON-RPC 2.0 message format:
+        //
+        // Response:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "id": 1,
+        //     "result": { ... }
+        // }
+        //
+        // Error:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "id": 1,
+        //     "error": {
+        //         "code": -32600,
+        //         "message": "Invalid Request"
+        //     }
+        // }
+        //
+        // Subscription (notification):
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "ticker.BTC-PERPETUAL",
+        //         "data": { ... }
+        //     }
+        // }
+        //
+        const id = this.safeInteger(message, 'id');
+        const method = this.safeString(message, 'method');
+        const result = this.safeValue(message, 'result');
+        const error = this.safeValue(message, 'error');
+        // Handle error responses
+        if (error !== undefined) {
+            this.handleErrorMessage(client, message);
+            return;
+        }
+        // Handle subscription notifications (method = "subscription")
+        if (method === 'subscription') {
+            this.handleSubscription(client, message);
+            return;
+        }
+        // Handle authentication response (id-based, result contains account_number)
+        if (result !== undefined && id !== undefined) {
+            const accountNumber = this.safeString(result, 'account_number');
+            if (accountNumber !== undefined) {
+                this.handleAuthenticationMessage(client, message);
+                return;
+            }
+        }
+        // Handle unknown message types
+        if (this.verbose) {
+            this.log('handleMessage: unhandled message type', message);
+        }
+    }
+    handleAuthenticationMessage(client, message) {
+        //
+        // Authentication successful response:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "id": 1,
+        //     "result": {
+        //         "account_number": "A123456789"
+        //     }
+        // }
+        //
+        const messageHash = 'authenticated';
+        client.resolve(message, messageHash);
+        return message;
+    }
+    handleErrorMessage(client, message) {
+        //
+        // Error response:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "id": 1,
+        //     "error": {
+        //         "code": -32600,
+        //         "message": "Invalid Request"
+        //     }
+        // }
+        //
+        const error = this.safeValue(message, 'error', {});
+        const code = this.safeInteger(error, 'code');
+        const errorMessage = this.safeString(error, 'message', 'Unknown error');
+        // Try to reject pending authentication if error occurred
+        const messageHash = 'authenticated';
+        const future = this.safeValue(client.subscriptions, messageHash);
+        if (future !== undefined) {
+            const exception = new _base_errors_js__WEBPACK_IMPORTED_MODULE_4__.AuthenticationError(this.id + ' ' + errorMessage + ' (code: ' + code + ')');
+            future.reject(exception);
+            delete client.subscriptions[messageHash];
+        }
+    }
+    handleSubscription(client, message) {
+        //
+        // Subscription notification:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "ticker.BTC-PERPETUAL",
+        //         "data": { ... }
+        //     }
+        // }
+        //
+        const params = this.safeValue(message, 'params', {});
+        const channel = this.safeString(params, 'channel', '');
+        if (channel === '') {
+            // Log unknown message format
+            if (this.verbose) {
+                this.log('handleSubscription: missing channel in message', message);
+            }
+            return;
+        }
+        // Route based on channel prefix
+        if (channel.startsWith('ticker.')) {
+            this.handleTicker(client, message);
+        }
+        else if (channel.startsWith('book.')) {
+            this.handleOrderBook(client, message);
+        }
+        else if (channel.startsWith('trades.')) {
+            this.handleTrades(client, message);
+        }
+        else if (channel.startsWith('chart.')) {
+            this.handleOHLCV(client, message);
+        }
+        else if (channel.startsWith('user.portfolio')) {
+            this.handleBalance(client, message);
+        }
+        else if (channel.startsWith('user.orders.')) {
+            this.handleOrder(client, message);
+        }
+        else if (channel.startsWith('user.trades.')) {
+            this.handleMyTrade(client, message);
+        }
+        else {
+            // Unknown channel type - log for debugging
+            if (this.verbose) {
+                this.log('handleSubscription: unknown channel type', channel, message);
+            }
+        }
+    }
+    handleTicker(client, message) {
+        //
+        // Ticker subscription update (supports all market types: perpetuals, options, futures, combinations):
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "ticker.BTC-PERPETUAL.100ms",  // or ticker.BTC-25000-C-25DEC25.100ms for options
+        //         "data": {
+        //             "instrument_name": "BTC-PERPETUAL",
+        //             "best_bid_price": 86751,
+        //             "best_ask_price": 86772,
+        //             "last_price": 86876,
+        //             "mark_price": 86758.75,
+        //             "volume_24h": 29.8296,
+        //             "high_price_24h": 87430.0,
+        //             "low_price_24h": 84334.0,
+        //             // Options ONLY:
+        //             "iv": 0.25,              // Implied volatility
+        //             "delta": 0.52,           // Delta (all except combinations)
+        //             "forward": 86800,        // Forward price
+        //             // Perpetuals ONLY:
+        //             "funding_rate": 0.0001,  // Funding rate
+        //         }
+        //     }
+        // }
+        //
+        const params = this.safeValue(message, 'params', {});
+        const data = this.safeValue(params, 'data', {});
+        const channel = this.safeString(params, 'channel');
+        // Extract market ID from channel name (ticker.BTC-PERPETUAL.100ms → BTC-PERPETUAL)
+        const parts = channel.split('.');
+        const marketId = this.safeString(parts, 1);
+        const market = this.safeMarket(marketId);
+        const symbol = market['symbol'];
+        // Parse ticker data using existing parseTicker() from REST implementation
+        // parseTicker() handles market-type-specific fields (iv, delta, funding_rate, etc.)
+        const ticker = this.parseTicker(data, market);
+        // Store in cache
+        this.tickers[symbol] = ticker;
+        // Resolve promise with message hash
+        const messageHash = 'ticker::' + symbol;
+        client.resolve(ticker, messageHash);
+    }
+    handleOrderBook(client, message) {
+        //
+        // Snapshot:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "book.BTC-PERPETUAL.100ms",
+        //         "data": {
+        //             "type": "snapshot",
+        //             "timestamp": 1732627200000,
+        //             "instrument_name": "BTC-PERPETUAL",
+        //             "bids": [[94999, 1.5], [94998, 2.0], ...],
+        //             "asks": [[95001, 1.2], [95002, 1.8], ...]
+        //         }
+        //     }
+        // }
+        //
+        // Delta (change):
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "book.BTC-PERPETUAL.100ms",
+        //         "data": {
+        //             "type": "change",
+        //             "timestamp": 1732627205000,
+        //             "bids": [[94999, 1.8], [94997, 0]],  // 0 amount = delete level
+        //             "asks": [[95001, 0]]
+        //         }
+        //     }
+        // }
+        //
+        const params = this.safeValue(message, 'params', {});
+        const data = this.safeValue(params, 'data', {});
+        const channel = this.safeString(params, 'channel');
+        const type = this.safeString(data, 'type');
+        // Extract market ID from channel name (book.BTC-PERPETUAL.100ms → BTC-PERPETUAL)
+        const parts = channel.split('.');
+        const marketId = this.safeString(parts, 1);
+        const market = this.safeMarket(marketId);
+        const symbol = market['symbol'];
+        const timestamp = this.safeInteger(data, 'timestamp');
+        const messageHash = 'orderbook::' + symbol;
+        // Check if this is a snapshot or delta update
+        if (type === 'snapshot') {
+            // Initialize new orderbook with snapshot data
+            const snapshot = this.parseOrderBook(data, symbol, timestamp, 'bids', 'asks');
+            snapshot['nonce'] = timestamp;
+            this.orderbooks[symbol] = this.orderBook(snapshot);
+        }
+        else {
+            // Delta update (type === 'change')
+            if (!(symbol in this.orderbooks)) {
+                // If we don't have a snapshot yet, we can't apply deltas
+                // This shouldn't happen normally as exchange sends snapshot first
+                return;
+            }
+            const orderbook = this.orderbooks[symbol];
+            const asks = this.safeValue(data, 'asks', []);
+            const bids = this.safeValue(data, 'bids', []);
+            // Apply delta updates (amount = 0 means delete the level)
+            this.handleDeltas(orderbook['asks'], asks);
+            this.handleDeltas(orderbook['bids'], bids);
+            orderbook['nonce'] = timestamp;
+            orderbook['timestamp'] = timestamp;
+            orderbook['datetime'] = this.iso8601(timestamp);
+        }
+        client.resolve(this.orderbooks[symbol], messageHash);
+    }
+    handleDeltas(bookside, deltas) {
+        // Process delta updates for bids or asks
+        // Each delta is [price, amount] where amount = 0 means delete
+        for (let i = 0; i < deltas.length; i++) {
+            const delta = deltas[i];
+            const price = this.safeNumber(delta, 0);
+            const amount = this.safeNumber(delta, 1);
+            bookside.store(price, amount);
+        }
+    }
+    handleTrades(client, message) {
+        //
+        // Trades subscription update:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "trades.BTC-PERPETUAL.raw",
+        //         "data": [
+        //             {
+        //                 "trade_id": "123456",
+        //                 "instrument_name": "BTC-PERPETUAL",
+        //                 "price": 50000.0,
+        //                 "amount": 0.5,
+        //                 "direction": "buy",
+        //                 "timestamp": 1234567890123
+        //             }
+        //         ]
+        //     }
+        // }
+        //
+        const params = this.safeValue(message, 'params', {});
+        const data = this.safeValue(params, 'data', []);
+        const channel = this.safeString(params, 'channel');
+        // Extract market ID from channel name (trades.BTC-PERPETUAL.raw → BTC-PERPETUAL)
+        const parts = channel.split('.');
+        const marketId = this.safeString(parts, 1);
+        const market = this.safeMarket(marketId);
+        const symbol = market['symbol'];
+        // Initialize trades cache if needed (should already be initialized by watchTrades)
+        if (this.trades[symbol] === undefined) {
+            const cacheLimit = this.safeInteger(this.options, 'tradesLimit', 1000);
+            this.trades[symbol] = new _base_ws_Cache_js__WEBPACK_IMPORTED_MODULE_3__/* .ArrayCache */ .I3(cacheLimit);
+        }
+        const tradesCache = this.trades[symbol];
+        // Parse each trade using existing parseTrade() from REST implementation
+        for (let i = 0; i < data.length; i++) {
+            const trade = this.parseTrade(data[i], market);
+            tradesCache.append(trade);
+        }
+        // Resolve promise with message hash
+        const messageHash = 'trades::' + symbol;
+        client.resolve(tradesCache, messageHash);
+    }
+    handleOHLCV(client, message) {
+        //
+        // OHLCV (chart) subscription update:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "chart.BTC-PERPETUAL.1m",
+        //         "data": {
+        //             "timestamp": 1732627200000,
+        //             "open": 95000.0,
+        //             "high": 95100.0,
+        //             "low": 94900.0,
+        //             "close": 95050.0,
+        //             "volume": 100.5
+        //         }
+        //     }
+        // }
+        //
+        const params = this.safeValue(message, 'params', {});
+        const data = this.safeValue(params, 'data', {});
+        const channel = this.safeString(params, 'channel');
+        // Extract market ID and timeframe from channel (chart.BTC-PERPETUAL.1m → BTC-PERPETUAL, 1m)
+        const parts = channel.split('.');
+        const marketId = this.safeString(parts, 1);
+        const interval = this.safeString(parts, 2);
+        const market = this.safeMarket(marketId);
+        const symbol = market['symbol'];
+        // Parse OHLCV data: [timestamp, open, high, low, close, volume]
+        const timestamp = this.safeInteger(data, 'timestamp');
+        const open = this.safeNumber(data, 'open');
+        const high = this.safeNumber(data, 'high');
+        const low = this.safeNumber(data, 'low');
+        const close = this.safeNumber(data, 'close');
+        const volume = this.safeNumber(data, 'volume');
+        const ohlcv = [timestamp, open, high, low, close, volume];
+        // Initialize OHLCV cache if needed
+        const timeframes = this.safeValue(this.options, 'ws', {})['timeframes'];
+        let timeframe = undefined;
+        // Find CCXT timeframe that maps to this interval
+        const timeframeKeys = Object.keys(timeframes);
+        for (let i = 0; i < timeframeKeys.length; i++) {
+            const tf = timeframeKeys[i];
+            if (timeframes[tf] === interval) {
+                timeframe = tf;
+                break;
+            }
+        }
+        if (timeframe === undefined) {
+            timeframe = interval; // Fallback to interval if not found
+        }
+        const messageHash = 'ohlcv::' + symbol + '::' + timeframe;
+        if (!(symbol in this.ohlcvs)) {
+            this.ohlcvs[symbol] = {};
+        }
+        if (!(timeframe in this.ohlcvs[symbol])) {
+            const limit = this.safeInteger(this.options, 'OHLCVLimit', 1000);
+            this.ohlcvs[symbol][timeframe] = new _base_ws_Cache_js__WEBPACK_IMPORTED_MODULE_3__/* .ArrayCacheByTimestamp */ .TG(limit);
+        }
+        const stored = this.ohlcvs[symbol][timeframe];
+        stored.append(ohlcv);
+        client.resolve(stored, messageHash);
+    }
+    handleBalance(client, message) {
+        //
+        // Balance (portfolio) subscription update:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "user.portfolio",
+        //         "data": {
+        //             "equity": 10000.0,
+        //             "balance": 9500.0,
+        //             "available_balance": 9000.0,
+        //             "margin_used": 500.0,
+        //             "unrealized_pnl": 100.0
+        //         }
+        //     }
+        // }
+        //
+        // Will be implemented in Ticket 5.3.1
+        const params = this.safeValue(message, 'params', {});
+        const channel = this.safeString(params, 'channel');
+        if (this.verbose) {
+            this.log('handleBalance: received balance update for', channel);
+        }
+        // TODO: Implement in Ticket 5.3.1
+    }
+    handleOrder(client, message) {
+        //
+        // Order subscription update:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "user.orders.BTC-PERPETUAL",
+        //         "data": {
+        //             "order_id": "123456",
+        //             "instrument_name": "BTC-PERPETUAL",
+        //             "order_type": "limit",
+        //             "side": "buy",
+        //             "price": 50000.0,
+        //             "amount": 1.0,
+        //             "filled": 0.5,
+        //             "status": "partially_filled",
+        //             "timestamp": 1234567890
+        //         }
+        //     }
+        // }
+        //
+        // Will be implemented in Ticket 5.3.2
+        const params = this.safeValue(message, 'params', {});
+        const channel = this.safeString(params, 'channel');
+        if (this.verbose) {
+            this.log('handleOrder: received order update for', channel);
+        }
+        // TODO: Implement in Ticket 5.3.2
+    }
+    handleMyTrade(client, message) {
+        //
+        // User trade subscription update:
+        // {
+        //     "jsonrpc": "2.0",
+        //     "method": "subscription",
+        //     "params": {
+        //         "channel": "user.trades.BTC-PERPETUAL",
+        //         "data": {
+        //             "trade_id": "789012",
+        //             "order_id": "123456",
+        //             "instrument_name": "BTC-PERPETUAL",
+        //             "side": "buy",
+        //             "price": 50000.0,
+        //             "amount": 0.5,
+        //             "fee": 0.25,
+        //             "timestamp": 1234567890
+        //         }
+        //     }
+        // }
+        //
+        // Will be implemented in Ticket 5.3.3
+        const params = this.safeValue(message, 'params', {});
+        const channel = this.safeString(params, 'channel');
+        if (this.verbose) {
+            this.log('handleMyTrade: received user trade update for', channel);
+        }
+        // TODO: Implement in Ticket 5.3.3
+    }
+}
+
+
+/***/ }),
+
 /***/ 3933:
 /***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
 
@@ -392844,6 +393618,826 @@ function listWithoutMember(arr, member) {
         return listWithoutIndex(arr, index);
     }
     return arr;
+}
+
+
+/***/ }),
+
+/***/ 8952:
+/***/ ((__unused_webpack_module, __webpack_exports__, __webpack_require__) => {
+
+"use strict";
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   A: () => (/* binding */ thalex)
+/* harmony export */ });
+/* harmony import */ var _abstract_thalex_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(4697);
+/* harmony import */ var _base_Precise_js__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(5147);
+/* harmony import */ var _base_functions_number_js__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(1579);
+/* harmony import */ var _base_errors_js__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(2079);
+// ----------------------------------------------------------------------------
+// PLEASE DO NOT EDIT THIS FILE, IT IS GENERATED AND WILL BE OVERWRITTEN:
+// https://github.com/ccxt/ccxt/blob/master/CONTRIBUTING.md#how-to-contribute-code
+// EDIT THE CORRESPONDENT .ts FILE INSTEAD
+// ----------------------------------------------------------------------------
+
+
+
+
+/**
+ * @class thalex
+ * @augments Exchange
+ */
+class thalex extends _abstract_thalex_js__WEBPACK_IMPORTED_MODULE_0__/* ["default"] */ .A {
+    describe() {
+        return this.deepExtend(super.describe(), {
+            'id': 'thalex',
+            'name': 'THALEX',
+            'countries': ['CH'],
+            'rateLimit': 1000,
+            'version': 'v2',
+            'certified': false,
+            'pro': true,
+            'has': {
+                'CORS': undefined,
+                'spot': false,
+                'margin': false,
+                'swap': true,
+                'future': true,
+                'option': true,
+                'cancelAllOrders': true,
+                'cancelOrder': true,
+                'createOrder': true,
+                'fetchBalance': true,
+                'fetchClosedOrders': true,
+                'fetchCurrencies': false,
+                'fetchDeposits': false,
+                'fetchFundingHistory': false,
+                'fetchFundingRate': false,
+                'fetchFundingRates': false,
+                'fetchIndexOHLCV': true,
+                'fetchMarkets': true,
+                'fetchMarkOHLCV': true,
+                'fetchMyTrades': true,
+                'fetchOHLCV': true,
+                'fetchOpenOrders': true,
+                'fetchOrder': false,
+                'fetchOrderBook': true,
+                'fetchOrders': false,
+                'fetchPosition': false,
+                'fetchPositions': false,
+                'fetchTicker': true,
+                'fetchTickers': false,
+                'fetchTime': false,
+                'fetchTrades': false,
+                'fetchTradingFee': false,
+                'fetchTradingFees': false,
+                'fetchTransactions': false,
+                'fetchWithdrawals': false,
+                'ws': true,
+            },
+            'timeframes': {
+                '1m': '1m',
+                '5m': '5m',
+                '15m': '15m',
+                '30m': '30m',
+                '1h': '1h',
+                '1d': '1d',
+                '1w': '1w',
+            },
+            'urls': {
+                'logo': 'https://thalex.com/images/thalex-logo.svg',
+                'api': {
+                    'rest': 'https://thalex.com/api/v2',
+                    'ws': 'wss://thalex.com/ws/api/v2',
+                },
+                'test': {
+                    'rest': 'https://testnet.thalex.com/api/v2',
+                    'ws': 'wss://testnet.thalex.com/ws/api/v2',
+                },
+                'www': 'https://thalex.com',
+                'doc': [
+                    'https://thalex.com/docs/',
+                    'https://support.thalex.com/hc/en-us/categories/6993895298321-API',
+                ],
+                'fees': 'https://thalex.com/fees',
+            },
+            'api': {
+                'public': {
+                    'get': {
+                        'public/mark_price_historical_data': 1,
+                        'public/index_price_historical_data': 1,
+                        'instruments': 1,
+                        'ticker': 1,
+                        'book': 1,
+                    },
+                },
+                'private': {
+                    'get': {
+                        'portfolio': 1,
+                        'open_orders': 1,
+                        'order_history': 1,
+                        'trade_history': 1,
+                    },
+                    'post': {
+                        'buy': 1,
+                        'sell': 1,
+                        'cancel': 1,
+                        'cancel_all': 1,
+                    },
+                },
+            },
+            'fees': {
+                'trading': {
+                    'tierBased': false,
+                    'percentage': true,
+                    'maker': this.parseNumber('0.0002'),
+                    'taker': this.parseNumber('0.0005'), // 0.05%
+                },
+            },
+            'precisionMode': _base_functions_number_js__WEBPACK_IMPORTED_MODULE_1__/* .TICK_SIZE */ .kb,
+            'exceptions': {
+                'exact': {
+                    'invalid_token': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.AuthenticationError,
+                    'invalid_signature': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.AuthenticationError,
+                    'invalid_api_key': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.AuthenticationError,
+                    'insufficient_funds': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.InsufficientFunds,
+                    'invalid_order': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.InvalidOrder,
+                    'order_not_found': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.OrderNotFound,
+                    'permission_denied': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.PermissionDenied,
+                },
+                'broad': {
+                    'insufficient': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.InsufficientFunds,
+                    'invalid': _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.BadRequest,
+                },
+            },
+            'options': {
+                'defaultType': 'swap',
+                'networks': {
+                    'mainnet': {
+                        'rest': 'https://thalex.com/api/v2',
+                        'ws': 'wss://thalex.com/ws/api/v2',
+                    },
+                    'testnet': {
+                        'rest': 'https://testnet.thalex.com/api/v2',
+                        'ws': 'wss://testnet.thalex.com/ws/api/v2',
+                    },
+                },
+                'defaultNetwork': 'mainnet',
+            },
+            'commonCurrencies': {
+                'BTC': 'BTCUSD',
+                'ETH': 'ETHUSD',
+            },
+        });
+    }
+    /**
+     * @method
+     * @name thalex#fetchMarkets
+     * @description retrieves data on all markets for thalex
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object[]} an array of objects representing market data
+     */
+    async fetchMarkets(params = {}) {
+        /**
+         * WebSocket method: public/instruments
+         * Returns list of all available instruments
+         */
+        const response = await this.publicGetInstruments(params);
+        //
+        //     [
+        //         {
+        //             "instrument_name": "BTC-PERPETUAL",
+        //             "product": "PBTCUSD",
+        //             "tick_size": 1,
+        //             "volume_tick_size": 0.0001,
+        //             "min_order_amount": 0.0001,
+        //             "underlying": "BTCUSD",
+        //             "type": "perpetual",
+        //             "base_currency": "USD",
+        //             "create_time": 1634567890.123456
+        //         },
+        //         ...
+        //     ]
+        //
+        return this.parseMarkets(response);
+    }
+    parseMarkets(markets) {
+        const result = [];
+        for (let i = 0; i < markets.length; i++) {
+            result.push(this.parseMarket(markets[i]));
+        }
+        return result;
+    }
+    parseMarket(market) {
+        //
+        //     {
+        //         "instrument_name": "BTC-PERPETUAL",
+        //         "product": "PBTCUSD",
+        //         "tick_size": 1,
+        //         "volume_tick_size": 0.0001,
+        //         "min_order_amount": 0.0001,
+        //         "underlying": "BTCUSD",
+        //         "type": "perpetual",
+        //         "base_currency": "USD",
+        //         "create_time": 1634567890.123456
+        //     }
+        //
+        const id = this.safeString(market, 'instrument_name');
+        const rawType = this.safeString(market, 'type'); // perpetual, future, option, combination
+        // Map THALEX types to CCXT MarketType
+        let type = undefined;
+        if (rawType === 'perpetual') {
+            type = 'swap';
+        }
+        else if (rawType === 'future') {
+            type = 'future';
+        }
+        else if (rawType === 'option') {
+            type = 'option';
+        }
+        const underlying = this.safeString(market, 'underlying');
+        const baseCurrency = this.safeString(market, 'base_currency');
+        let base = undefined;
+        const quote = baseCurrency;
+        const settle = baseCurrency;
+        // Parse underlying (e.g., BTCUSD -> BTC/USD)
+        if (underlying !== undefined) {
+            if (underlying.endsWith('USD')) {
+                base = underlying.replace('USD', '');
+            }
+            else if (underlying.endsWith('USDT')) {
+                base = underlying.replace('USDT', '');
+            }
+            else {
+                base = underlying;
+            }
+        }
+        const symbol = this.safeSymbol(undefined, market, undefined, '/');
+        let expiry = undefined;
+        let strike = undefined;
+        let optionType = undefined;
+        if (rawType === 'future') {
+            expiry = this.safeInteger(market, 'expiration_timestamp');
+        }
+        else if (rawType === 'option') {
+            expiry = this.safeInteger(market, 'expiration_timestamp');
+            strike = this.safeString(market, 'strike_price');
+            optionType = this.safeString(market, 'option_type'); // call or put
+        }
+        const tickSize = this.safeString(market, 'tick_size');
+        const volumeTickSize = this.safeString(market, 'volume_tick_size');
+        const minAmount = this.safeString(market, 'min_order_amount');
+        return {
+            'id': id,
+            'symbol': symbol,
+            'base': base,
+            'quote': quote,
+            'settle': settle,
+            'baseId': base,
+            'quoteId': quote,
+            'settleId': settle,
+            'type': type,
+            'spot': false,
+            'margin': false,
+            'swap': rawType === 'perpetual',
+            'future': rawType === 'future',
+            'option': rawType === 'option',
+            'active': true,
+            'contract': true,
+            'linear': true,
+            'inverse': false,
+            'contractSize': undefined,
+            'expiry': expiry,
+            'expiryDatetime': this.iso8601(expiry),
+            'strike': strike,
+            'optionType': optionType,
+            'precision': {
+                'amount': this.parseNumber(volumeTickSize),
+                'price': this.parseNumber(tickSize),
+            },
+            'limits': {
+                'leverage': {
+                    'min': undefined,
+                    'max': undefined,
+                },
+                'amount': {
+                    'min': this.parseNumber(minAmount),
+                    'max': undefined,
+                },
+                'price': {
+                    'min': this.parseNumber(tickSize),
+                    'max': undefined,
+                },
+                'cost': {
+                    'min': undefined,
+                    'max': undefined,
+                },
+            },
+            'created': undefined,
+            'info': market,
+        };
+    }
+    /**
+     * @method
+     * @name thalex#fetchTicker
+     * @description fetches a price ticker, a statistical calculation with the information calculated over the past 24 hours for a specific market
+     * @param {string} symbol unified symbol of the market to fetch the ticker for
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} a [ticker structure]{@link https://docs.ccxt.com/#/?id=ticker-structure}
+     */
+    async fetchTicker(symbol, params = {}) {
+        /**
+         * WebSocket method: public/ticker
+         * Returns ticker data for a specific instrument
+         */
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const request = {
+            'instrument_name': market['id'],
+        };
+        const response = await this.publicGetTicker(this.extend(request, params));
+        //
+        //     {
+        //         "instrument_name": "BTC-PERPETUAL",
+        //         "mark_price": 86758.75052049146,
+        //         "mark_timestamp": 1763921592.302525,
+        //         "best_bid_price": 86751,
+        //         "best_bid_amount": 0.0162,
+        //         "best_ask_price": 86772,
+        //         "best_ask_amount": 0.0107,
+        //         "last_price": 86876,
+        //         "volume_24h": 29.8296,
+        //         "high_price_24h": 87430.0,
+        //         "low_price_24h": 84334.0,
+        //         "change_24h": 2288.5952381,
+        //         "funding_rate": 0.00010869565,
+        //         ...
+        //     }
+        //
+        return this.parseTicker(response, market);
+    }
+    parseTicker(ticker, market = undefined) {
+        //
+        //     {
+        //         "instrument_name": "BTC-PERPETUAL",
+        //         "mark_price": 86758.75052049146,
+        //         "mark_timestamp": 1763921592.302525,
+        //         "best_bid_price": 86751,
+        //         "best_bid_amount": 0.0162,
+        //         "best_ask_price": 86772,
+        //         "best_ask_amount": 0.0107,
+        //         "last_price": 86876,
+        //         "volume_24h": 29.8296,
+        //         "high_price_24h": 87430.0,
+        //         "low_price_24h": 84334.0,
+        //         "change_24h": 2288.5952381,
+        //         ...
+        //     }
+        //
+        const timestamp = this.safeTimestamp(ticker, 'mark_timestamp');
+        const marketId = this.safeString(ticker, 'instrument_name');
+        const symbol = this.safeSymbol(marketId, market);
+        const last = this.safeString(ticker, 'last_price');
+        const high = this.safeString(ticker, 'high_price_24h');
+        const low = this.safeString(ticker, 'low_price_24h');
+        const bid = this.safeString(ticker, 'best_bid_price');
+        const bidVolume = this.safeString(ticker, 'best_bid_amount');
+        const ask = this.safeString(ticker, 'best_ask_price');
+        const askVolume = this.safeString(ticker, 'best_ask_amount');
+        const baseVolume = this.safeString(ticker, 'volume_24h');
+        const change = this.safeString(ticker, 'change_24h');
+        const percentage = (change !== undefined && last !== undefined) ? _base_Precise_js__WEBPACK_IMPORTED_MODULE_3__/* .Precise */ .Y.stringDiv(_base_Precise_js__WEBPACK_IMPORTED_MODULE_3__/* .Precise */ .Y.stringMul(change, '100'), last) : undefined;
+        return this.safeTicker({
+            'symbol': symbol,
+            'timestamp': timestamp,
+            'datetime': this.iso8601(timestamp),
+            'high': high,
+            'low': low,
+            'bid': bid,
+            'bidVolume': bidVolume,
+            'ask': ask,
+            'askVolume': askVolume,
+            'vwap': undefined,
+            'open': undefined,
+            'close': last,
+            'last': last,
+            'previousClose': undefined,
+            'change': change,
+            'percentage': percentage,
+            'average': undefined,
+            'baseVolume': baseVolume,
+            'quoteVolume': undefined,
+            'info': ticker,
+        }, market);
+    }
+    /**
+     * @method
+     * @name thalex#fetchOrderBook
+     * @description fetches information on open orders with bid (buy) and ask (sell) prices, volumes and other data
+     * @param {string} symbol unified symbol of the market to fetch the order book for
+     * @param {int} [limit] the maximum amount of order book entries to return
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} A dictionary of [order book structures]{@link https://docs.ccxt.com/#/?id=order-book-structure} indexed by market symbols
+     */
+    async fetchOrderBook(symbol, limit = undefined, params = {}) {
+        /**
+         * WebSocket method: public/book
+         * Returns order book for a specific instrument
+         */
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const request = {
+            'instrument_name': market['id'],
+        };
+        const response = await this.publicGetBook(this.extend(request, params));
+        //
+        //     {
+        //         "bids": [
+        //             [86751, 0.0082, 0.0082],
+        //             [86737, 1, 0],
+        //             ...
+        //         ],
+        //         "asks": [
+        //             [86772, 0.0107, 0.0107],
+        //             [86773, 0.0029, 0.0029],
+        //             ...
+        //         ]
+        //     }
+        //
+        const timestamp = this.milliseconds();
+        return this.parseOrderBook(response, symbol, timestamp, 'bids', 'asks', 0, 1);
+    }
+    /**
+     * @method
+     * @name thalex#fetchOHLCV
+     * @description fetches historical candlestick data containing the open, high, low, and close price, and the volume of a market
+     * @param {string} symbol unified symbol of the market to fetch OHLCV data for
+     * @param {string} timeframe the length of time each candle represents
+     * @param {int} [since] timestamp in ms of the earliest candle to fetch
+     * @param {int} [limit] the maximum amount of candles to fetch
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @param {string} [params.price] "mark" or "index" price type (default: "mark")
+     * @returns {int[][]} A list of candles ordered as timestamp, open, high, low, close, volume
+     */
+    async fetchOHLCV(symbol, timeframe = '1h', since = undefined, limit = undefined, params = {}) {
+        /**
+         * REST method: GET /public/mark_price_historical_data
+         * Returns historical OHLCV data
+         */
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const priceType = this.safeString(params, 'price', 'mark');
+        params = this.omit(params, 'price');
+        const request = {
+            'instrument_name': market['id'],
+            'resolution': this.safeString(this.timeframes, timeframe, timeframe),
+        };
+        if (since !== undefined) {
+            request['from'] = this.parseToInt(since / 1000);
+        }
+        const now = this.seconds();
+        if (since === undefined && limit === undefined) {
+            request['from'] = now - 86400; // Default: 24 hours
+            request['to'] = now;
+        }
+        else if (since !== undefined && limit !== undefined) {
+            const duration = this.parseTimeframe(timeframe);
+            request['to'] = this.parseToInt(since / 1000 + duration * limit);
+        }
+        else if (limit !== undefined) {
+            const duration = this.parseTimeframe(timeframe);
+            request['from'] = now - (duration * limit);
+            request['to'] = now;
+        }
+        else {
+            request['to'] = now;
+        }
+        let response = undefined;
+        if (priceType === 'index') {
+            response = await this.publicGetPublicIndexPriceHistoricalData(this.extend(request, params));
+        }
+        else {
+            response = await this.publicGetPublicMarkPriceHistoricalData(this.extend(request, params));
+        }
+        //
+        //     [
+        //         [1634567890000, 60000, 61000, 59500, 60500, 123.45, 60250],
+        //         [1634571490000, 60500, 61500, 60000, 61000, 234.56, 60750],
+        //         ...
+        //     ]
+        //
+        return this.parseOHLCVs(response, market, timeframe, since, limit);
+    }
+    parseOHLCV(ohlcv, market = undefined) {
+        //
+        //     [1634567890000, 60000, 61000, 59500, 60500, 123.45, 60250]
+        //     [timestamp, open, high, low, close, funding_payment, top_of_book]
+        //
+        return [
+            this.safeInteger(ohlcv, 0),
+            this.safeNumber(ohlcv, 1),
+            this.safeNumber(ohlcv, 2),
+            this.safeNumber(ohlcv, 3),
+            this.safeNumber(ohlcv, 4),
+            undefined, // volume (not provided)
+        ];
+    }
+    /**
+     * @method
+     * @name thalex#fetchBalance
+     * @description query for balance and get the amount of funds available for trading or funds locked in orders
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} a [balance structure]{@link https://docs.ccxt.com/#/?id=balance-structure}
+     */
+    async fetchBalance(params = {}) {
+        /**
+         * WebSocket method: private/portfolio
+         * Returns account balance and positions
+         */
+        await this.loadMarkets();
+        const response = await this.privateGetPortfolio(params);
+        return this.parseBalance(response);
+    }
+    parseBalance(response) {
+        const result = {
+            'info': response,
+            'timestamp': undefined,
+            'datetime': undefined,
+        };
+        // THALEX returns portfolio in a specific format
+        // Implementation depends on actual response structure
+        return this.safeBalance(result);
+    }
+    /**
+     * @method
+     * @name thalex#createOrder
+     * @description create a trade order
+     * @param {string} symbol unified symbol of the market to create an order in
+     * @param {string} type 'market' or 'limit'
+     * @param {string} side 'buy' or 'sell'
+     * @param {float} amount how much of currency you want to trade in units of base currency
+     * @param {float} [price] the price at which the order is to be fulfilled, in units of the quote currency, ignored in market orders
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} an [order structure]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async createOrder(symbol, type, side, amount, price = undefined, params = {}) {
+        /**
+         * WebSocket method: private/buy or private/sell
+         * Creates a new order
+         */
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const request = {
+            'instrument_name': market['id'],
+            'amount': this.amountToPrecision(symbol, amount),
+        };
+        if (type === 'limit') {
+            if (price === undefined) {
+                throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.ArgumentsRequired(this.id + ' createOrder() requires a price argument for limit orders');
+            }
+            request['price'] = this.priceToPrecision(symbol, price);
+        }
+        else if (type === 'market') {
+            request['order_type'] = 'market';
+        }
+        let response = undefined;
+        if (side === 'buy') {
+            response = await this.privatePostBuy(this.extend(request, params));
+        }
+        else {
+            response = await this.privatePostSell(this.extend(request, params));
+        }
+        return this.parseOrder(response, market);
+    }
+    /**
+     * @method
+     * @name thalex#cancelOrder
+     * @description cancels an open order
+     * @param {string} id order id
+     * @param {string} symbol unified symbol of the market the order was made in
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object} An [order structure]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async cancelOrder(id, symbol = undefined, params = {}) {
+        /**
+         * WebSocket method: private/cancel
+         * Cancels an existing order
+         */
+        if (symbol === undefined) {
+            throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.ArgumentsRequired(this.id + ' cancelOrder() requires a symbol argument');
+        }
+        await this.loadMarkets();
+        const market = this.market(symbol);
+        const request = {
+            'order_id': id,
+        };
+        const response = await this.privatePostCancel(this.extend(request, params));
+        return this.parseOrder(response, market);
+    }
+    /**
+     * @method
+     * @name thalex#cancelAllOrders
+     * @description cancel all open orders
+     * @param {string} symbol unified market symbol, only orders in the market of this symbol are cancelled when symbol is not undefined
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {object[]} a list of [order structures]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async cancelAllOrders(symbol = undefined, params = {}) {
+        /**
+         * WebSocket method: private/cancel_all
+         * Cancels all open orders
+         */
+        await this.loadMarkets();
+        const request = {};
+        if (symbol !== undefined) {
+            const market = this.market(symbol);
+            request['instrument_name'] = market['id'];
+        }
+        const response = await this.privatePostCancelAll(this.extend(request, params));
+        return this.parseOrders(response);
+    }
+    /**
+     * @method
+     * @name thalex#fetchOpenOrders
+     * @description fetch all unfilled currently open orders
+     * @param {string} symbol unified market symbol
+     * @param {int} [since] the earliest time in ms to fetch open orders for
+     * @param {int} [limit] the maximum number of  open orders structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {Order[]} a list of [order structures]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async fetchOpenOrders(symbol = undefined, since = undefined, limit = undefined, params = {}) {
+        /**
+         * WebSocket method: private/open_orders
+         * Returns all open orders
+         */
+        await this.loadMarkets();
+        const request = {};
+        let market = undefined;
+        if (symbol !== undefined) {
+            market = this.market(symbol);
+            request['instrument_name'] = market['id'];
+        }
+        const response = await this.privateGetOpenOrders(this.extend(request, params));
+        return this.parseOrders(response, market, since, limit);
+    }
+    /**
+     * @method
+     * @name thalex#fetchClosedOrders
+     * @description fetches information on multiple closed orders made by the user
+     * @param {string} symbol unified market symbol of the market orders were made in
+     * @param {int} [since] the earliest time in ms to fetch orders for
+     * @param {int} [limit] the maximum number of order structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {Order[]} a list of [order structures]{@link https://docs.ccxt.com/#/?id=order-structure}
+     */
+    async fetchClosedOrders(symbol = undefined, since = undefined, limit = undefined, params = {}) {
+        /**
+         * WebSocket method: private/order_history
+         * Returns historical orders
+         */
+        await this.loadMarkets();
+        const request = {};
+        let market = undefined;
+        if (symbol !== undefined) {
+            market = this.market(symbol);
+            request['instrument_name'] = market['id'];
+        }
+        const response = await this.privateGetOrderHistory(this.extend(request, params));
+        return this.parseOrders(response, market, since, limit);
+    }
+    /**
+     * @method
+     * @name thalex#fetchMyTrades
+     * @description fetch all trades made by the user
+     * @param {string} symbol unified market symbol
+     * @param {int} [since] the earliest time in ms to fetch trades for
+     * @param {int} [limit] the maximum number of trades structures to retrieve
+     * @param {object} [params] extra parameters specific to the exchange API endpoint
+     * @returns {Trade[]} a list of [trade structures]{@link https://docs.ccxt.com/#/?id=trade-structure}
+     */
+    async fetchMyTrades(symbol = undefined, since = undefined, limit = undefined, params = {}) {
+        /**
+         * WebSocket method: private/trade_history
+         * Returns trade history
+         */
+        await this.loadMarkets();
+        const request = {};
+        let market = undefined;
+        if (symbol !== undefined) {
+            market = this.market(symbol);
+            request['instrument_name'] = market['id'];
+        }
+        const response = await this.privateGetTradeHistory(this.extend(request, params));
+        return this.parseTrades(response, market, since, limit);
+    }
+    parseOrder(order, market = undefined) {
+        // Implementation depends on actual response structure
+        const id = this.safeString(order, 'order_id');
+        const timestamp = this.safeTimestamp(order, 'timestamp');
+        const marketId = this.safeString(order, 'instrument_name');
+        const symbol = this.safeSymbol(marketId, market);
+        const side = this.safeString(order, 'direction');
+        const type = this.safeString(order, 'order_type');
+        const price = this.safeString(order, 'price');
+        const amount = this.safeString(order, 'amount');
+        const filled = this.safeString(order, 'filled_amount');
+        const status = this.safeString(order, 'order_state');
+        return this.safeOrder({
+            'id': id,
+            'clientOrderId': undefined,
+            'timestamp': timestamp,
+            'datetime': this.iso8601(timestamp),
+            'lastTradeTimestamp': undefined,
+            'status': status,
+            'symbol': symbol,
+            'type': type,
+            'timeInForce': undefined,
+            'postOnly': undefined,
+            'side': side,
+            'price': price,
+            'stopPrice': undefined,
+            'triggerPrice': undefined,
+            'amount': amount,
+            'filled': filled,
+            'remaining': undefined,
+            'cost': undefined,
+            'average': undefined,
+            'fee': undefined,
+            'trades': undefined,
+            'info': order,
+        }, market);
+    }
+    parseOrders(orders, market = undefined, since = undefined, limit = undefined) {
+        const result = [];
+        for (let i = 0; i < orders.length; i++) {
+            result.push(this.parseOrder(orders[i], market));
+        }
+        return this.filterBySinceLimit(result, since, limit);
+    }
+    parseTrade(trade, market = undefined) {
+        // Implementation depends on actual response structure
+        const id = this.safeString(trade, 'trade_id');
+        const orderId = this.safeString(trade, 'order_id');
+        const timestamp = this.safeTimestamp(trade, 'timestamp');
+        const marketId = this.safeString(trade, 'instrument_name');
+        const symbol = this.safeSymbol(marketId, market);
+        const side = this.safeString(trade, 'direction');
+        const price = this.safeString(trade, 'price');
+        const amount = this.safeString(trade, 'amount');
+        return this.safeTrade({
+            'id': id,
+            'order': orderId,
+            'timestamp': timestamp,
+            'datetime': this.iso8601(timestamp),
+            'symbol': symbol,
+            'type': undefined,
+            'side': side,
+            'takerOrMaker': undefined,
+            'price': price,
+            'amount': amount,
+            'cost': undefined,
+            'fee': undefined,
+            'info': trade,
+        }, market);
+    }
+    parseTrades(trades, market = undefined, since = undefined, limit = undefined) {
+        const result = [];
+        for (let i = 0; i < trades.length; i++) {
+            result.push(this.parseTrade(trades[i], market));
+        }
+        return this.filterBySinceLimit(result, since, limit);
+    }
+    sign(path, api = 'public', method = 'GET', params = {}, headers = undefined, body = undefined) {
+        let url = this.urls['api']['rest'];
+        url += '/' + path;
+        if (api === 'public') {
+            if (Object.keys(params).length) {
+                url += '?' + this.urlencode(params);
+            }
+        }
+        else if (api === 'private') {
+            this.checkRequiredCredentials();
+            // JWT authentication will be implemented here
+            // For WebSocket methods, this is handled differently
+        }
+        return { 'url': url, 'method': method, 'body': body, 'headers': headers };
+    }
+    handleErrors(code, reason, url, method, headers, body, response, requestHeaders, requestBody) {
+        if (response === undefined) {
+            return undefined;
+        }
+        const error = this.safeValue(response, 'error');
+        if (error !== undefined) {
+            const errorCode = this.safeString(error, 'code');
+            const errorMessage = this.safeString(error, 'message');
+            const feedback = this.id + ' ' + errorMessage;
+            this.throwExactlyMatchedException(this.exceptions['exact'], errorCode, feedback);
+            this.throwBroadlyMatchedException(this.exceptions['broad'], errorMessage, feedback);
+            throw new _base_errors_js__WEBPACK_IMPORTED_MODULE_2__.ExchangeError(feedback);
+        }
+        return undefined;
+    }
 }
 
 
@@ -444317,49 +445911,49 @@ var __webpack_exports__ = {};
 "use strict";
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
-/* harmony export */   AccountNotEnabled: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.AccountNotEnabled),
-/* harmony export */   AccountSuspended: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.AccountSuspended),
-/* harmony export */   AddressPending: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.AddressPending),
-/* harmony export */   ArgumentsRequired: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ArgumentsRequired),
-/* harmony export */   AuthenticationError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.AuthenticationError),
-/* harmony export */   BadRequest: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.BadRequest),
-/* harmony export */   BadResponse: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.BadResponse),
-/* harmony export */   BadSymbol: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.BadSymbol),
-/* harmony export */   BaseError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.BaseError),
-/* harmony export */   CancelPending: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.CancelPending),
-/* harmony export */   ChecksumError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ChecksumError),
-/* harmony export */   ContractUnavailable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ContractUnavailable),
-/* harmony export */   DDoSProtection: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.DDoSProtection),
-/* harmony export */   DuplicateOrderId: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.DuplicateOrderId),
+/* harmony export */   AccountNotEnabled: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.AccountNotEnabled),
+/* harmony export */   AccountSuspended: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.AccountSuspended),
+/* harmony export */   AddressPending: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.AddressPending),
+/* harmony export */   ArgumentsRequired: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ArgumentsRequired),
+/* harmony export */   AuthenticationError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.AuthenticationError),
+/* harmony export */   BadRequest: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.BadRequest),
+/* harmony export */   BadResponse: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.BadResponse),
+/* harmony export */   BadSymbol: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.BadSymbol),
+/* harmony export */   BaseError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.BaseError),
+/* harmony export */   CancelPending: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.CancelPending),
+/* harmony export */   ChecksumError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ChecksumError),
+/* harmony export */   ContractUnavailable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ContractUnavailable),
+/* harmony export */   DDoSProtection: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.DDoSProtection),
+/* harmony export */   DuplicateOrderId: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.DuplicateOrderId),
 /* harmony export */   Exchange: () => (/* reexport safe */ ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_.k),
-/* harmony export */   ExchangeClosedByUser: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ExchangeClosedByUser),
-/* harmony export */   ExchangeError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ExchangeError),
-/* harmony export */   ExchangeNotAvailable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ExchangeNotAvailable),
-/* harmony export */   InsufficientFunds: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.InsufficientFunds),
-/* harmony export */   InvalidAddress: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.InvalidAddress),
-/* harmony export */   InvalidNonce: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.InvalidNonce),
-/* harmony export */   InvalidOrder: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.InvalidOrder),
-/* harmony export */   InvalidProxySettings: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.InvalidProxySettings),
-/* harmony export */   ManualInteractionNeeded: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.ManualInteractionNeeded),
-/* harmony export */   MarginModeAlreadySet: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.MarginModeAlreadySet),
-/* harmony export */   MarketClosed: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.MarketClosed),
-/* harmony export */   NetworkError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.NetworkError),
-/* harmony export */   NoChange: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.NoChange),
-/* harmony export */   NotSupported: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.NotSupported),
-/* harmony export */   NullResponse: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.NullResponse),
-/* harmony export */   OnMaintenance: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OnMaintenance),
-/* harmony export */   OperationFailed: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OperationFailed),
-/* harmony export */   OperationRejected: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OperationRejected),
-/* harmony export */   OrderImmediatelyFillable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OrderImmediatelyFillable),
-/* harmony export */   OrderNotCached: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OrderNotCached),
-/* harmony export */   OrderNotFillable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OrderNotFillable),
-/* harmony export */   OrderNotFound: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.OrderNotFound),
-/* harmony export */   PermissionDenied: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.PermissionDenied),
-/* harmony export */   Precise: () => (/* reexport safe */ ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_184_.Y),
-/* harmony export */   RateLimitExceeded: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.RateLimitExceeded),
-/* harmony export */   RequestTimeout: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.RequestTimeout),
-/* harmony export */   RestrictedLocation: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.RestrictedLocation),
-/* harmony export */   UnsubscribeError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_.UnsubscribeError),
+/* harmony export */   ExchangeClosedByUser: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ExchangeClosedByUser),
+/* harmony export */   ExchangeError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ExchangeError),
+/* harmony export */   ExchangeNotAvailable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ExchangeNotAvailable),
+/* harmony export */   InsufficientFunds: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.InsufficientFunds),
+/* harmony export */   InvalidAddress: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.InvalidAddress),
+/* harmony export */   InvalidNonce: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.InvalidNonce),
+/* harmony export */   InvalidOrder: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.InvalidOrder),
+/* harmony export */   InvalidProxySettings: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.InvalidProxySettings),
+/* harmony export */   ManualInteractionNeeded: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.ManualInteractionNeeded),
+/* harmony export */   MarginModeAlreadySet: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.MarginModeAlreadySet),
+/* harmony export */   MarketClosed: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.MarketClosed),
+/* harmony export */   NetworkError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.NetworkError),
+/* harmony export */   NoChange: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.NoChange),
+/* harmony export */   NotSupported: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.NotSupported),
+/* harmony export */   NullResponse: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.NullResponse),
+/* harmony export */   OnMaintenance: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OnMaintenance),
+/* harmony export */   OperationFailed: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OperationFailed),
+/* harmony export */   OperationRejected: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OperationRejected),
+/* harmony export */   OrderImmediatelyFillable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OrderImmediatelyFillable),
+/* harmony export */   OrderNotCached: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OrderNotCached),
+/* harmony export */   OrderNotFillable: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OrderNotFillable),
+/* harmony export */   OrderNotFound: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.OrderNotFound),
+/* harmony export */   PermissionDenied: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.PermissionDenied),
+/* harmony export */   Precise: () => (/* reexport safe */ ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_186_.Y),
+/* harmony export */   RateLimitExceeded: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.RateLimitExceeded),
+/* harmony export */   RequestTimeout: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.RequestTimeout),
+/* harmony export */   RestrictedLocation: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.RestrictedLocation),
+/* harmony export */   UnsubscribeError: () => (/* reexport safe */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_.UnsubscribeError),
 /* harmony export */   alpaca: () => (/* reexport safe */ ccxt_src_alpaca_js_WEBPACK_IMPORTED_MODULE_1_.A),
 /* harmony export */   apex: () => (/* reexport safe */ ccxt_src_apex_js_WEBPACK_IMPORTED_MODULE_2_.A),
 /* harmony export */   arkham: () => (/* reexport safe */ ccxt_src_arkham_js_WEBPACK_IMPORTED_MODULE_3_.A),
@@ -444418,12 +446012,12 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */   derive: () => (/* reexport safe */ ccxt_src_derive_js_WEBPACK_IMPORTED_MODULE_55_.A),
 /* harmony export */   digifinex: () => (/* reexport safe */ ccxt_src_digifinex_js_WEBPACK_IMPORTED_MODULE_56_.A),
 /* harmony export */   dydx: () => (/* reexport safe */ ccxt_src_dydx_js_WEBPACK_IMPORTED_MODULE_57_.A),
-/* harmony export */   errors: () => (/* reexport module object */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_),
+/* harmony export */   errors: () => (/* reexport module object */ ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_),
 /* harmony export */   exchanges: () => (/* binding */ ccxt_exchanges),
 /* harmony export */   exmo: () => (/* reexport safe */ ccxt_src_exmo_js_WEBPACK_IMPORTED_MODULE_58_.A),
 /* harmony export */   fmfwio: () => (/* reexport safe */ ccxt_src_fmfwio_js_WEBPACK_IMPORTED_MODULE_59_.A),
 /* harmony export */   foxbit: () => (/* reexport safe */ ccxt_src_foxbit_js_WEBPACK_IMPORTED_MODULE_60_.A),
-/* harmony export */   functions: () => (/* reexport module object */ ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_185_),
+/* harmony export */   functions: () => (/* reexport module object */ ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_187_),
 /* harmony export */   gate: () => (/* reexport safe */ ccxt_src_gate_js_WEBPACK_IMPORTED_MODULE_61_.A),
 /* harmony export */   gateio: () => (/* reexport safe */ ccxt_src_gateio_js_WEBPACK_IMPORTED_MODULE_62_.A),
 /* harmony export */   gemini: () => (/* reexport safe */ ccxt_src_gemini_js_WEBPACK_IMPORTED_MODULE_63_.A),
@@ -444461,24 +446055,25 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */   poloniex: () => (/* reexport safe */ ccxt_src_poloniex_js_WEBPACK_IMPORTED_MODULE_95_.A),
 /* harmony export */   pro: () => (/* binding */ ccxt_pro),
 /* harmony export */   probit: () => (/* reexport safe */ ccxt_src_probit_js_WEBPACK_IMPORTED_MODULE_96_.A),
-/* harmony export */   timex: () => (/* reexport safe */ ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_97_.A),
-/* harmony export */   tokocrypto: () => (/* reexport safe */ ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_98_.A),
-/* harmony export */   toobit: () => (/* reexport safe */ ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_99_.A),
-/* harmony export */   upbit: () => (/* reexport safe */ ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_100_.A),
+/* harmony export */   thalex: () => (/* reexport safe */ ccxt_src_thalex_js_WEBPACK_IMPORTED_MODULE_97_.A),
+/* harmony export */   timex: () => (/* reexport safe */ ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_98_.A),
+/* harmony export */   tokocrypto: () => (/* reexport safe */ ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_99_.A),
+/* harmony export */   toobit: () => (/* reexport safe */ ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_100_.A),
+/* harmony export */   upbit: () => (/* reexport safe */ ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_101_.A),
 /* harmony export */   version: () => (/* binding */ ccxt_version),
-/* harmony export */   wavesexchange: () => (/* reexport safe */ ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_101_.A),
-/* harmony export */   whitebit: () => (/* reexport safe */ ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_102_.A),
-/* harmony export */   woo: () => (/* reexport safe */ ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_103_.A),
-/* harmony export */   woofipro: () => (/* reexport safe */ ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_104_.A),
-/* harmony export */   xt: () => (/* reexport safe */ ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_105_.A),
-/* harmony export */   yobit: () => (/* reexport safe */ ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_106_.A),
-/* harmony export */   zaif: () => (/* reexport safe */ ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_107_.A),
-/* harmony export */   zonda: () => (/* reexport safe */ ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_108_.A)
+/* harmony export */   wavesexchange: () => (/* reexport safe */ ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_102_.A),
+/* harmony export */   whitebit: () => (/* reexport safe */ ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_103_.A),
+/* harmony export */   woo: () => (/* reexport safe */ ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_104_.A),
+/* harmony export */   woofipro: () => (/* reexport safe */ ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_105_.A),
+/* harmony export */   xt: () => (/* reexport safe */ ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_106_.A),
+/* harmony export */   yobit: () => (/* reexport safe */ ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_107_.A),
+/* harmony export */   zaif: () => (/* reexport safe */ ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_108_.A),
+/* harmony export */   zonda: () => (/* reexport safe */ ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_109_.A)
 /* harmony export */ });
 /* harmony import */ var ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_ = __webpack_require__(2961);
-/* harmony import */ var ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_184_ = __webpack_require__(5147);
-/* harmony import */ var ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_185_ = __webpack_require__(5095);
-/* harmony import */ var ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_ = __webpack_require__(2079);
+/* harmony import */ var ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_186_ = __webpack_require__(5147);
+/* harmony import */ var ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_187_ = __webpack_require__(5095);
+/* harmony import */ var ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_ = __webpack_require__(2079);
 /* harmony import */ var ccxt_src_alpaca_js_WEBPACK_IMPORTED_MODULE_1_ = __webpack_require__(7930);
 /* harmony import */ var ccxt_src_apex_js_WEBPACK_IMPORTED_MODULE_2_ = __webpack_require__(4920);
 /* harmony import */ var ccxt_src_arkham_js_WEBPACK_IMPORTED_MODULE_3_ = __webpack_require__(5278);
@@ -444575,93 +446170,95 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var ccxt_src_phemex_js_WEBPACK_IMPORTED_MODULE_94_ = __webpack_require__(9075);
 /* harmony import */ var ccxt_src_poloniex_js_WEBPACK_IMPORTED_MODULE_95_ = __webpack_require__(288);
 /* harmony import */ var ccxt_src_probit_js_WEBPACK_IMPORTED_MODULE_96_ = __webpack_require__(5037);
-/* harmony import */ var ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_97_ = __webpack_require__(6213);
-/* harmony import */ var ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_98_ = __webpack_require__(2490);
-/* harmony import */ var ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_99_ = __webpack_require__(237);
-/* harmony import */ var ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_100_ = __webpack_require__(930);
-/* harmony import */ var ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_101_ = __webpack_require__(7073);
-/* harmony import */ var ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_102_ = __webpack_require__(5336);
-/* harmony import */ var ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_103_ = __webpack_require__(669);
-/* harmony import */ var ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_104_ = __webpack_require__(9641);
-/* harmony import */ var ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_105_ = __webpack_require__(5344);
-/* harmony import */ var ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_106_ = __webpack_require__(7469);
-/* harmony import */ var ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_107_ = __webpack_require__(1530);
-/* harmony import */ var ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_108_ = __webpack_require__(6022);
-/* harmony import */ var ccxt_src_pro_alpaca_js_WEBPACK_IMPORTED_MODULE_109_ = __webpack_require__(6810);
-/* harmony import */ var ccxt_src_pro_apex_js_WEBPACK_IMPORTED_MODULE_110_ = __webpack_require__(136);
-/* harmony import */ var ccxt_src_pro_arkham_js_WEBPACK_IMPORTED_MODULE_111_ = __webpack_require__(5758);
-/* harmony import */ var ccxt_src_pro_ascendex_js_WEBPACK_IMPORTED_MODULE_112_ = __webpack_require__(1657);
-/* harmony import */ var ccxt_src_pro_backpack_js_WEBPACK_IMPORTED_MODULE_113_ = __webpack_require__(4034);
-/* harmony import */ var ccxt_src_pro_bequant_js_WEBPACK_IMPORTED_MODULE_114_ = __webpack_require__(9338);
-/* harmony import */ var ccxt_src_pro_binance_js_WEBPACK_IMPORTED_MODULE_115_ = __webpack_require__(9544);
-/* harmony import */ var ccxt_src_pro_binancecoinm_js_WEBPACK_IMPORTED_MODULE_116_ = __webpack_require__(902);
-/* harmony import */ var ccxt_src_pro_binanceus_js_WEBPACK_IMPORTED_MODULE_117_ = __webpack_require__(8788);
-/* harmony import */ var ccxt_src_pro_binanceusdm_js_WEBPACK_IMPORTED_MODULE_118_ = __webpack_require__(8251);
-/* harmony import */ var ccxt_src_pro_bingx_js_WEBPACK_IMPORTED_MODULE_119_ = __webpack_require__(9456);
-/* harmony import */ var ccxt_src_pro_bitfinex_js_WEBPACK_IMPORTED_MODULE_120_ = __webpack_require__(1038);
-/* harmony import */ var ccxt_src_pro_bitget_js_WEBPACK_IMPORTED_MODULE_121_ = __webpack_require__(205);
-/* harmony import */ var ccxt_src_pro_bithumb_js_WEBPACK_IMPORTED_MODULE_122_ = __webpack_require__(6181);
-/* harmony import */ var ccxt_src_pro_bitmart_js_WEBPACK_IMPORTED_MODULE_123_ = __webpack_require__(3069);
-/* harmony import */ var ccxt_src_pro_bitmex_js_WEBPACK_IMPORTED_MODULE_124_ = __webpack_require__(3731);
-/* harmony import */ var ccxt_src_pro_bitopro_js_WEBPACK_IMPORTED_MODULE_125_ = __webpack_require__(4401);
-/* harmony import */ var ccxt_src_pro_bitrue_js_WEBPACK_IMPORTED_MODULE_126_ = __webpack_require__(3333);
-/* harmony import */ var ccxt_src_pro_bitstamp_js_WEBPACK_IMPORTED_MODULE_127_ = __webpack_require__(3326);
-/* harmony import */ var ccxt_src_pro_bittrade_js_WEBPACK_IMPORTED_MODULE_128_ = __webpack_require__(2391);
-/* harmony import */ var ccxt_src_pro_bitvavo_js_WEBPACK_IMPORTED_MODULE_129_ = __webpack_require__(1327);
-/* harmony import */ var ccxt_src_pro_blockchaincom_js_WEBPACK_IMPORTED_MODULE_130_ = __webpack_require__(8693);
-/* harmony import */ var ccxt_src_pro_blofin_js_WEBPACK_IMPORTED_MODULE_131_ = __webpack_require__(1672);
-/* harmony import */ var ccxt_src_pro_bybit_js_WEBPACK_IMPORTED_MODULE_132_ = __webpack_require__(8518);
-/* harmony import */ var ccxt_src_pro_cex_js_WEBPACK_IMPORTED_MODULE_133_ = __webpack_require__(3774);
-/* harmony import */ var ccxt_src_pro_coinbase_js_WEBPACK_IMPORTED_MODULE_134_ = __webpack_require__(8160);
-/* harmony import */ var ccxt_src_pro_coinbaseadvanced_js_WEBPACK_IMPORTED_MODULE_135_ = __webpack_require__(5918);
-/* harmony import */ var ccxt_src_pro_coinbaseexchange_js_WEBPACK_IMPORTED_MODULE_136_ = __webpack_require__(1925);
-/* harmony import */ var ccxt_src_pro_coinbaseinternational_js_WEBPACK_IMPORTED_MODULE_137_ = __webpack_require__(998);
-/* harmony import */ var ccxt_src_pro_coincatch_js_WEBPACK_IMPORTED_MODULE_138_ = __webpack_require__(3242);
-/* harmony import */ var ccxt_src_pro_coincheck_js_WEBPACK_IMPORTED_MODULE_139_ = __webpack_require__(79);
-/* harmony import */ var ccxt_src_pro_coinex_js_WEBPACK_IMPORTED_MODULE_140_ = __webpack_require__(9088);
-/* harmony import */ var ccxt_src_pro_coinone_js_WEBPACK_IMPORTED_MODULE_141_ = __webpack_require__(8673);
-/* harmony import */ var ccxt_src_pro_cryptocom_js_WEBPACK_IMPORTED_MODULE_142_ = __webpack_require__(6292);
-/* harmony import */ var ccxt_src_pro_deepcoin_js_WEBPACK_IMPORTED_MODULE_143_ = __webpack_require__(4811);
-/* harmony import */ var ccxt_src_pro_defx_js_WEBPACK_IMPORTED_MODULE_144_ = __webpack_require__(8717);
-/* harmony import */ var ccxt_src_pro_deribit_js_WEBPACK_IMPORTED_MODULE_145_ = __webpack_require__(7791);
-/* harmony import */ var ccxt_src_pro_derive_js_WEBPACK_IMPORTED_MODULE_146_ = __webpack_require__(2127);
-/* harmony import */ var ccxt_src_pro_dydx_js_WEBPACK_IMPORTED_MODULE_147_ = __webpack_require__(8027);
-/* harmony import */ var ccxt_src_pro_exmo_js_WEBPACK_IMPORTED_MODULE_148_ = __webpack_require__(5233);
-/* harmony import */ var ccxt_src_pro_gate_js_WEBPACK_IMPORTED_MODULE_149_ = __webpack_require__(9195);
-/* harmony import */ var ccxt_src_pro_gateio_js_WEBPACK_IMPORTED_MODULE_150_ = __webpack_require__(5843);
-/* harmony import */ var ccxt_src_pro_gemini_js_WEBPACK_IMPORTED_MODULE_151_ = __webpack_require__(375);
-/* harmony import */ var ccxt_src_pro_hashkey_js_WEBPACK_IMPORTED_MODULE_152_ = __webpack_require__(1481);
-/* harmony import */ var ccxt_src_pro_hitbtc_js_WEBPACK_IMPORTED_MODULE_153_ = __webpack_require__(4524);
-/* harmony import */ var ccxt_src_pro_hollaex_js_WEBPACK_IMPORTED_MODULE_154_ = __webpack_require__(8247);
-/* harmony import */ var ccxt_src_pro_htx_js_WEBPACK_IMPORTED_MODULE_155_ = __webpack_require__(3898);
-/* harmony import */ var ccxt_src_pro_huobi_js_WEBPACK_IMPORTED_MODULE_156_ = __webpack_require__(6335);
-/* harmony import */ var ccxt_src_pro_hyperliquid_js_WEBPACK_IMPORTED_MODULE_157_ = __webpack_require__(3984);
-/* harmony import */ var ccxt_src_pro_independentreserve_js_WEBPACK_IMPORTED_MODULE_158_ = __webpack_require__(98);
-/* harmony import */ var ccxt_src_pro_kraken_js_WEBPACK_IMPORTED_MODULE_159_ = __webpack_require__(9050);
-/* harmony import */ var ccxt_src_pro_krakenfutures_js_WEBPACK_IMPORTED_MODULE_160_ = __webpack_require__(6396);
-/* harmony import */ var ccxt_src_pro_kucoin_js_WEBPACK_IMPORTED_MODULE_161_ = __webpack_require__(4965);
-/* harmony import */ var ccxt_src_pro_kucoinfutures_js_WEBPACK_IMPORTED_MODULE_162_ = __webpack_require__(905);
-/* harmony import */ var ccxt_src_pro_lbank_js_WEBPACK_IMPORTED_MODULE_163_ = __webpack_require__(1736);
-/* harmony import */ var ccxt_src_pro_luno_js_WEBPACK_IMPORTED_MODULE_164_ = __webpack_require__(2208);
-/* harmony import */ var ccxt_src_pro_mexc_js_WEBPACK_IMPORTED_MODULE_165_ = __webpack_require__(9219);
-/* harmony import */ var ccxt_src_pro_modetrade_js_WEBPACK_IMPORTED_MODULE_166_ = __webpack_require__(49);
-/* harmony import */ var ccxt_src_pro_myokx_js_WEBPACK_IMPORTED_MODULE_167_ = __webpack_require__(3062);
-/* harmony import */ var ccxt_src_pro_ndax_js_WEBPACK_IMPORTED_MODULE_168_ = __webpack_require__(3887);
-/* harmony import */ var ccxt_src_pro_okx_js_WEBPACK_IMPORTED_MODULE_169_ = __webpack_require__(8588);
-/* harmony import */ var ccxt_src_pro_okxus_js_WEBPACK_IMPORTED_MODULE_170_ = __webpack_require__(3296);
-/* harmony import */ var ccxt_src_pro_onetrading_js_WEBPACK_IMPORTED_MODULE_171_ = __webpack_require__(4357);
-/* harmony import */ var ccxt_src_pro_oxfun_js_WEBPACK_IMPORTED_MODULE_172_ = __webpack_require__(550);
-/* harmony import */ var ccxt_src_pro_p2b_js_WEBPACK_IMPORTED_MODULE_173_ = __webpack_require__(4934);
-/* harmony import */ var ccxt_src_pro_paradex_js_WEBPACK_IMPORTED_MODULE_174_ = __webpack_require__(1057);
-/* harmony import */ var ccxt_src_pro_phemex_js_WEBPACK_IMPORTED_MODULE_175_ = __webpack_require__(1619);
-/* harmony import */ var ccxt_src_pro_poloniex_js_WEBPACK_IMPORTED_MODULE_176_ = __webpack_require__(3456);
-/* harmony import */ var ccxt_src_pro_probit_js_WEBPACK_IMPORTED_MODULE_177_ = __webpack_require__(5738);
-/* harmony import */ var ccxt_src_pro_toobit_js_WEBPACK_IMPORTED_MODULE_178_ = __webpack_require__(3933);
-/* harmony import */ var ccxt_src_pro_upbit_js_WEBPACK_IMPORTED_MODULE_179_ = __webpack_require__(5794);
-/* harmony import */ var ccxt_src_pro_whitebit_js_WEBPACK_IMPORTED_MODULE_180_ = __webpack_require__(4712);
-/* harmony import */ var ccxt_src_pro_woo_js_WEBPACK_IMPORTED_MODULE_181_ = __webpack_require__(5869);
-/* harmony import */ var ccxt_src_pro_woofipro_js_WEBPACK_IMPORTED_MODULE_182_ = __webpack_require__(8713);
-/* harmony import */ var ccxt_src_pro_xt_js_WEBPACK_IMPORTED_MODULE_183_ = __webpack_require__(2368);
+/* harmony import */ var ccxt_src_thalex_js_WEBPACK_IMPORTED_MODULE_97_ = __webpack_require__(8952);
+/* harmony import */ var ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_98_ = __webpack_require__(6213);
+/* harmony import */ var ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_99_ = __webpack_require__(2490);
+/* harmony import */ var ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_100_ = __webpack_require__(237);
+/* harmony import */ var ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_101_ = __webpack_require__(930);
+/* harmony import */ var ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_102_ = __webpack_require__(7073);
+/* harmony import */ var ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_103_ = __webpack_require__(5336);
+/* harmony import */ var ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_104_ = __webpack_require__(669);
+/* harmony import */ var ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_105_ = __webpack_require__(9641);
+/* harmony import */ var ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_106_ = __webpack_require__(5344);
+/* harmony import */ var ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_107_ = __webpack_require__(7469);
+/* harmony import */ var ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_108_ = __webpack_require__(1530);
+/* harmony import */ var ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_109_ = __webpack_require__(6022);
+/* harmony import */ var ccxt_src_pro_alpaca_js_WEBPACK_IMPORTED_MODULE_110_ = __webpack_require__(6810);
+/* harmony import */ var ccxt_src_pro_apex_js_WEBPACK_IMPORTED_MODULE_111_ = __webpack_require__(136);
+/* harmony import */ var ccxt_src_pro_arkham_js_WEBPACK_IMPORTED_MODULE_112_ = __webpack_require__(5758);
+/* harmony import */ var ccxt_src_pro_ascendex_js_WEBPACK_IMPORTED_MODULE_113_ = __webpack_require__(1657);
+/* harmony import */ var ccxt_src_pro_backpack_js_WEBPACK_IMPORTED_MODULE_114_ = __webpack_require__(4034);
+/* harmony import */ var ccxt_src_pro_bequant_js_WEBPACK_IMPORTED_MODULE_115_ = __webpack_require__(9338);
+/* harmony import */ var ccxt_src_pro_binance_js_WEBPACK_IMPORTED_MODULE_116_ = __webpack_require__(9544);
+/* harmony import */ var ccxt_src_pro_binancecoinm_js_WEBPACK_IMPORTED_MODULE_117_ = __webpack_require__(902);
+/* harmony import */ var ccxt_src_pro_binanceus_js_WEBPACK_IMPORTED_MODULE_118_ = __webpack_require__(8788);
+/* harmony import */ var ccxt_src_pro_binanceusdm_js_WEBPACK_IMPORTED_MODULE_119_ = __webpack_require__(8251);
+/* harmony import */ var ccxt_src_pro_bingx_js_WEBPACK_IMPORTED_MODULE_120_ = __webpack_require__(9456);
+/* harmony import */ var ccxt_src_pro_bitfinex_js_WEBPACK_IMPORTED_MODULE_121_ = __webpack_require__(1038);
+/* harmony import */ var ccxt_src_pro_bitget_js_WEBPACK_IMPORTED_MODULE_122_ = __webpack_require__(205);
+/* harmony import */ var ccxt_src_pro_bithumb_js_WEBPACK_IMPORTED_MODULE_123_ = __webpack_require__(6181);
+/* harmony import */ var ccxt_src_pro_bitmart_js_WEBPACK_IMPORTED_MODULE_124_ = __webpack_require__(3069);
+/* harmony import */ var ccxt_src_pro_bitmex_js_WEBPACK_IMPORTED_MODULE_125_ = __webpack_require__(3731);
+/* harmony import */ var ccxt_src_pro_bitopro_js_WEBPACK_IMPORTED_MODULE_126_ = __webpack_require__(4401);
+/* harmony import */ var ccxt_src_pro_bitrue_js_WEBPACK_IMPORTED_MODULE_127_ = __webpack_require__(3333);
+/* harmony import */ var ccxt_src_pro_bitstamp_js_WEBPACK_IMPORTED_MODULE_128_ = __webpack_require__(3326);
+/* harmony import */ var ccxt_src_pro_bittrade_js_WEBPACK_IMPORTED_MODULE_129_ = __webpack_require__(2391);
+/* harmony import */ var ccxt_src_pro_bitvavo_js_WEBPACK_IMPORTED_MODULE_130_ = __webpack_require__(1327);
+/* harmony import */ var ccxt_src_pro_blockchaincom_js_WEBPACK_IMPORTED_MODULE_131_ = __webpack_require__(8693);
+/* harmony import */ var ccxt_src_pro_blofin_js_WEBPACK_IMPORTED_MODULE_132_ = __webpack_require__(1672);
+/* harmony import */ var ccxt_src_pro_bybit_js_WEBPACK_IMPORTED_MODULE_133_ = __webpack_require__(8518);
+/* harmony import */ var ccxt_src_pro_cex_js_WEBPACK_IMPORTED_MODULE_134_ = __webpack_require__(3774);
+/* harmony import */ var ccxt_src_pro_coinbase_js_WEBPACK_IMPORTED_MODULE_135_ = __webpack_require__(8160);
+/* harmony import */ var ccxt_src_pro_coinbaseadvanced_js_WEBPACK_IMPORTED_MODULE_136_ = __webpack_require__(5918);
+/* harmony import */ var ccxt_src_pro_coinbaseexchange_js_WEBPACK_IMPORTED_MODULE_137_ = __webpack_require__(1925);
+/* harmony import */ var ccxt_src_pro_coinbaseinternational_js_WEBPACK_IMPORTED_MODULE_138_ = __webpack_require__(998);
+/* harmony import */ var ccxt_src_pro_coincatch_js_WEBPACK_IMPORTED_MODULE_139_ = __webpack_require__(3242);
+/* harmony import */ var ccxt_src_pro_coincheck_js_WEBPACK_IMPORTED_MODULE_140_ = __webpack_require__(79);
+/* harmony import */ var ccxt_src_pro_coinex_js_WEBPACK_IMPORTED_MODULE_141_ = __webpack_require__(9088);
+/* harmony import */ var ccxt_src_pro_coinone_js_WEBPACK_IMPORTED_MODULE_142_ = __webpack_require__(8673);
+/* harmony import */ var ccxt_src_pro_cryptocom_js_WEBPACK_IMPORTED_MODULE_143_ = __webpack_require__(6292);
+/* harmony import */ var ccxt_src_pro_deepcoin_js_WEBPACK_IMPORTED_MODULE_144_ = __webpack_require__(4811);
+/* harmony import */ var ccxt_src_pro_defx_js_WEBPACK_IMPORTED_MODULE_145_ = __webpack_require__(8717);
+/* harmony import */ var ccxt_src_pro_deribit_js_WEBPACK_IMPORTED_MODULE_146_ = __webpack_require__(7791);
+/* harmony import */ var ccxt_src_pro_derive_js_WEBPACK_IMPORTED_MODULE_147_ = __webpack_require__(2127);
+/* harmony import */ var ccxt_src_pro_dydx_js_WEBPACK_IMPORTED_MODULE_148_ = __webpack_require__(8027);
+/* harmony import */ var ccxt_src_pro_exmo_js_WEBPACK_IMPORTED_MODULE_149_ = __webpack_require__(5233);
+/* harmony import */ var ccxt_src_pro_gate_js_WEBPACK_IMPORTED_MODULE_150_ = __webpack_require__(9195);
+/* harmony import */ var ccxt_src_pro_gateio_js_WEBPACK_IMPORTED_MODULE_151_ = __webpack_require__(5843);
+/* harmony import */ var ccxt_src_pro_gemini_js_WEBPACK_IMPORTED_MODULE_152_ = __webpack_require__(375);
+/* harmony import */ var ccxt_src_pro_hashkey_js_WEBPACK_IMPORTED_MODULE_153_ = __webpack_require__(1481);
+/* harmony import */ var ccxt_src_pro_hitbtc_js_WEBPACK_IMPORTED_MODULE_154_ = __webpack_require__(4524);
+/* harmony import */ var ccxt_src_pro_hollaex_js_WEBPACK_IMPORTED_MODULE_155_ = __webpack_require__(8247);
+/* harmony import */ var ccxt_src_pro_htx_js_WEBPACK_IMPORTED_MODULE_156_ = __webpack_require__(3898);
+/* harmony import */ var ccxt_src_pro_huobi_js_WEBPACK_IMPORTED_MODULE_157_ = __webpack_require__(6335);
+/* harmony import */ var ccxt_src_pro_hyperliquid_js_WEBPACK_IMPORTED_MODULE_158_ = __webpack_require__(3984);
+/* harmony import */ var ccxt_src_pro_independentreserve_js_WEBPACK_IMPORTED_MODULE_159_ = __webpack_require__(98);
+/* harmony import */ var ccxt_src_pro_kraken_js_WEBPACK_IMPORTED_MODULE_160_ = __webpack_require__(9050);
+/* harmony import */ var ccxt_src_pro_krakenfutures_js_WEBPACK_IMPORTED_MODULE_161_ = __webpack_require__(6396);
+/* harmony import */ var ccxt_src_pro_kucoin_js_WEBPACK_IMPORTED_MODULE_162_ = __webpack_require__(4965);
+/* harmony import */ var ccxt_src_pro_kucoinfutures_js_WEBPACK_IMPORTED_MODULE_163_ = __webpack_require__(905);
+/* harmony import */ var ccxt_src_pro_lbank_js_WEBPACK_IMPORTED_MODULE_164_ = __webpack_require__(1736);
+/* harmony import */ var ccxt_src_pro_luno_js_WEBPACK_IMPORTED_MODULE_165_ = __webpack_require__(2208);
+/* harmony import */ var ccxt_src_pro_mexc_js_WEBPACK_IMPORTED_MODULE_166_ = __webpack_require__(9219);
+/* harmony import */ var ccxt_src_pro_modetrade_js_WEBPACK_IMPORTED_MODULE_167_ = __webpack_require__(49);
+/* harmony import */ var ccxt_src_pro_myokx_js_WEBPACK_IMPORTED_MODULE_168_ = __webpack_require__(3062);
+/* harmony import */ var ccxt_src_pro_ndax_js_WEBPACK_IMPORTED_MODULE_169_ = __webpack_require__(3887);
+/* harmony import */ var ccxt_src_pro_okx_js_WEBPACK_IMPORTED_MODULE_170_ = __webpack_require__(8588);
+/* harmony import */ var ccxt_src_pro_okxus_js_WEBPACK_IMPORTED_MODULE_171_ = __webpack_require__(3296);
+/* harmony import */ var ccxt_src_pro_onetrading_js_WEBPACK_IMPORTED_MODULE_172_ = __webpack_require__(4357);
+/* harmony import */ var ccxt_src_pro_oxfun_js_WEBPACK_IMPORTED_MODULE_173_ = __webpack_require__(550);
+/* harmony import */ var ccxt_src_pro_p2b_js_WEBPACK_IMPORTED_MODULE_174_ = __webpack_require__(4934);
+/* harmony import */ var ccxt_src_pro_paradex_js_WEBPACK_IMPORTED_MODULE_175_ = __webpack_require__(1057);
+/* harmony import */ var ccxt_src_pro_phemex_js_WEBPACK_IMPORTED_MODULE_176_ = __webpack_require__(1619);
+/* harmony import */ var ccxt_src_pro_poloniex_js_WEBPACK_IMPORTED_MODULE_177_ = __webpack_require__(3456);
+/* harmony import */ var ccxt_src_pro_probit_js_WEBPACK_IMPORTED_MODULE_178_ = __webpack_require__(5738);
+/* harmony import */ var ccxt_src_pro_thalex_js_WEBPACK_IMPORTED_MODULE_179_ = __webpack_require__(344);
+/* harmony import */ var ccxt_src_pro_toobit_js_WEBPACK_IMPORTED_MODULE_180_ = __webpack_require__(3933);
+/* harmony import */ var ccxt_src_pro_upbit_js_WEBPACK_IMPORTED_MODULE_181_ = __webpack_require__(5794);
+/* harmony import */ var ccxt_src_pro_whitebit_js_WEBPACK_IMPORTED_MODULE_182_ = __webpack_require__(4712);
+/* harmony import */ var ccxt_src_pro_woo_js_WEBPACK_IMPORTED_MODULE_183_ = __webpack_require__(5869);
+/* harmony import */ var ccxt_src_pro_woofipro_js_WEBPACK_IMPORTED_MODULE_184_ = __webpack_require__(8713);
+/* harmony import */ var ccxt_src_pro_xt_js_WEBPACK_IMPORTED_MODULE_185_ = __webpack_require__(2368);
 /*
 
 MIT License
@@ -444699,6 +446296,7 @@ SOFTWARE.
 const ccxt_version = '4.5.20';
 ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_/* .Exchange */ .k.ccxtVersion = ccxt_version;
 //-----------------------------------------------------------------------------
+
 
 
 
@@ -444883,6 +446481,7 @@ ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_/* .Exchange */ .k.ccxtVersi
 
 
 
+
 const ccxt_exchanges = {
     'alpaca': ccxt_src_alpaca_js_WEBPACK_IMPORTED_MODULE_1_/* ["default"] */ .A,
     'apex': ccxt_src_apex_js_WEBPACK_IMPORTED_MODULE_2_/* ["default"] */ .A,
@@ -444980,95 +446579,97 @@ const ccxt_exchanges = {
     'phemex': ccxt_src_phemex_js_WEBPACK_IMPORTED_MODULE_94_/* ["default"] */ .A,
     'poloniex': ccxt_src_poloniex_js_WEBPACK_IMPORTED_MODULE_95_/* ["default"] */ .A,
     'probit': ccxt_src_probit_js_WEBPACK_IMPORTED_MODULE_96_/* ["default"] */ .A,
-    'timex': ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_97_/* ["default"] */ .A,
-    'tokocrypto': ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_98_/* ["default"] */ .A,
-    'toobit': ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_99_/* ["default"] */ .A,
-    'upbit': ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_100_/* ["default"] */ .A,
-    'wavesexchange': ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_101_/* ["default"] */ .A,
-    'whitebit': ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_102_/* ["default"] */ .A,
-    'woo': ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_103_/* ["default"] */ .A,
-    'woofipro': ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_104_/* ["default"] */ .A,
-    'xt': ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_105_/* ["default"] */ .A,
-    'yobit': ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_106_/* ["default"] */ .A,
-    'zaif': ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_107_/* ["default"] */ .A,
-    'zonda': ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_108_/* ["default"] */ .A,
+    'thalex': ccxt_src_thalex_js_WEBPACK_IMPORTED_MODULE_97_/* ["default"] */ .A,
+    'timex': ccxt_src_timex_js_WEBPACK_IMPORTED_MODULE_98_/* ["default"] */ .A,
+    'tokocrypto': ccxt_src_tokocrypto_js_WEBPACK_IMPORTED_MODULE_99_/* ["default"] */ .A,
+    'toobit': ccxt_src_toobit_js_WEBPACK_IMPORTED_MODULE_100_/* ["default"] */ .A,
+    'upbit': ccxt_src_upbit_js_WEBPACK_IMPORTED_MODULE_101_/* ["default"] */ .A,
+    'wavesexchange': ccxt_src_wavesexchange_js_WEBPACK_IMPORTED_MODULE_102_/* ["default"] */ .A,
+    'whitebit': ccxt_src_whitebit_js_WEBPACK_IMPORTED_MODULE_103_/* ["default"] */ .A,
+    'woo': ccxt_src_woo_js_WEBPACK_IMPORTED_MODULE_104_/* ["default"] */ .A,
+    'woofipro': ccxt_src_woofipro_js_WEBPACK_IMPORTED_MODULE_105_/* ["default"] */ .A,
+    'xt': ccxt_src_xt_js_WEBPACK_IMPORTED_MODULE_106_/* ["default"] */ .A,
+    'yobit': ccxt_src_yobit_js_WEBPACK_IMPORTED_MODULE_107_/* ["default"] */ .A,
+    'zaif': ccxt_src_zaif_js_WEBPACK_IMPORTED_MODULE_108_/* ["default"] */ .A,
+    'zonda': ccxt_src_zonda_js_WEBPACK_IMPORTED_MODULE_109_/* ["default"] */ .A,
 };
 const ccxt_pro = {
-    'alpaca': ccxt_src_pro_alpaca_js_WEBPACK_IMPORTED_MODULE_109_/* ["default"] */ .A,
-    'apex': ccxt_src_pro_apex_js_WEBPACK_IMPORTED_MODULE_110_/* ["default"] */ .A,
-    'arkham': ccxt_src_pro_arkham_js_WEBPACK_IMPORTED_MODULE_111_/* ["default"] */ .A,
-    'ascendex': ccxt_src_pro_ascendex_js_WEBPACK_IMPORTED_MODULE_112_/* ["default"] */ .A,
-    'backpack': ccxt_src_pro_backpack_js_WEBPACK_IMPORTED_MODULE_113_/* ["default"] */ .A,
-    'bequant': ccxt_src_pro_bequant_js_WEBPACK_IMPORTED_MODULE_114_/* ["default"] */ .A,
-    'binance': ccxt_src_pro_binance_js_WEBPACK_IMPORTED_MODULE_115_/* ["default"] */ .A,
-    'binancecoinm': ccxt_src_pro_binancecoinm_js_WEBPACK_IMPORTED_MODULE_116_/* ["default"] */ .A,
-    'binanceus': ccxt_src_pro_binanceus_js_WEBPACK_IMPORTED_MODULE_117_/* ["default"] */ .A,
-    'binanceusdm': ccxt_src_pro_binanceusdm_js_WEBPACK_IMPORTED_MODULE_118_/* ["default"] */ .A,
-    'bingx': ccxt_src_pro_bingx_js_WEBPACK_IMPORTED_MODULE_119_/* ["default"] */ .A,
-    'bitfinex': ccxt_src_pro_bitfinex_js_WEBPACK_IMPORTED_MODULE_120_/* ["default"] */ .A,
-    'bitget': ccxt_src_pro_bitget_js_WEBPACK_IMPORTED_MODULE_121_/* ["default"] */ .A,
-    'bithumb': ccxt_src_pro_bithumb_js_WEBPACK_IMPORTED_MODULE_122_/* ["default"] */ .A,
-    'bitmart': ccxt_src_pro_bitmart_js_WEBPACK_IMPORTED_MODULE_123_/* ["default"] */ .A,
-    'bitmex': ccxt_src_pro_bitmex_js_WEBPACK_IMPORTED_MODULE_124_/* ["default"] */ .A,
-    'bitopro': ccxt_src_pro_bitopro_js_WEBPACK_IMPORTED_MODULE_125_/* ["default"] */ .A,
-    'bitrue': ccxt_src_pro_bitrue_js_WEBPACK_IMPORTED_MODULE_126_/* ["default"] */ .A,
-    'bitstamp': ccxt_src_pro_bitstamp_js_WEBPACK_IMPORTED_MODULE_127_/* ["default"] */ .A,
-    'bittrade': ccxt_src_pro_bittrade_js_WEBPACK_IMPORTED_MODULE_128_/* ["default"] */ .A,
-    'bitvavo': ccxt_src_pro_bitvavo_js_WEBPACK_IMPORTED_MODULE_129_/* ["default"] */ .A,
-    'blockchaincom': ccxt_src_pro_blockchaincom_js_WEBPACK_IMPORTED_MODULE_130_/* ["default"] */ .A,
-    'blofin': ccxt_src_pro_blofin_js_WEBPACK_IMPORTED_MODULE_131_/* ["default"] */ .A,
-    'bybit': ccxt_src_pro_bybit_js_WEBPACK_IMPORTED_MODULE_132_/* ["default"] */ .A,
-    'cex': ccxt_src_pro_cex_js_WEBPACK_IMPORTED_MODULE_133_/* ["default"] */ .A,
-    'coinbase': ccxt_src_pro_coinbase_js_WEBPACK_IMPORTED_MODULE_134_/* ["default"] */ .A,
-    'coinbaseadvanced': ccxt_src_pro_coinbaseadvanced_js_WEBPACK_IMPORTED_MODULE_135_/* ["default"] */ .A,
-    'coinbaseexchange': ccxt_src_pro_coinbaseexchange_js_WEBPACK_IMPORTED_MODULE_136_/* ["default"] */ .A,
-    'coinbaseinternational': ccxt_src_pro_coinbaseinternational_js_WEBPACK_IMPORTED_MODULE_137_/* ["default"] */ .A,
-    'coincatch': ccxt_src_pro_coincatch_js_WEBPACK_IMPORTED_MODULE_138_/* ["default"] */ .A,
-    'coincheck': ccxt_src_pro_coincheck_js_WEBPACK_IMPORTED_MODULE_139_/* ["default"] */ .A,
-    'coinex': ccxt_src_pro_coinex_js_WEBPACK_IMPORTED_MODULE_140_/* ["default"] */ .A,
-    'coinone': ccxt_src_pro_coinone_js_WEBPACK_IMPORTED_MODULE_141_/* ["default"] */ .A,
-    'cryptocom': ccxt_src_pro_cryptocom_js_WEBPACK_IMPORTED_MODULE_142_/* ["default"] */ .A,
-    'deepcoin': ccxt_src_pro_deepcoin_js_WEBPACK_IMPORTED_MODULE_143_/* ["default"] */ .A,
-    'defx': ccxt_src_pro_defx_js_WEBPACK_IMPORTED_MODULE_144_/* ["default"] */ .A,
-    'deribit': ccxt_src_pro_deribit_js_WEBPACK_IMPORTED_MODULE_145_/* ["default"] */ .A,
-    'derive': ccxt_src_pro_derive_js_WEBPACK_IMPORTED_MODULE_146_/* ["default"] */ .A,
-    'dydx': ccxt_src_pro_dydx_js_WEBPACK_IMPORTED_MODULE_147_/* ["default"] */ .A,
-    'exmo': ccxt_src_pro_exmo_js_WEBPACK_IMPORTED_MODULE_148_/* ["default"] */ .A,
-    'gate': ccxt_src_pro_gate_js_WEBPACK_IMPORTED_MODULE_149_/* ["default"] */ .A,
-    'gateio': ccxt_src_pro_gateio_js_WEBPACK_IMPORTED_MODULE_150_/* ["default"] */ .A,
-    'gemini': ccxt_src_pro_gemini_js_WEBPACK_IMPORTED_MODULE_151_/* ["default"] */ .A,
-    'hashkey': ccxt_src_pro_hashkey_js_WEBPACK_IMPORTED_MODULE_152_/* ["default"] */ .A,
-    'hitbtc': ccxt_src_pro_hitbtc_js_WEBPACK_IMPORTED_MODULE_153_/* ["default"] */ .A,
-    'hollaex': ccxt_src_pro_hollaex_js_WEBPACK_IMPORTED_MODULE_154_/* ["default"] */ .A,
-    'htx': ccxt_src_pro_htx_js_WEBPACK_IMPORTED_MODULE_155_/* ["default"] */ .A,
-    'huobi': ccxt_src_pro_huobi_js_WEBPACK_IMPORTED_MODULE_156_/* ["default"] */ .A,
-    'hyperliquid': ccxt_src_pro_hyperliquid_js_WEBPACK_IMPORTED_MODULE_157_/* ["default"] */ .A,
-    'independentreserve': ccxt_src_pro_independentreserve_js_WEBPACK_IMPORTED_MODULE_158_/* ["default"] */ .A,
-    'kraken': ccxt_src_pro_kraken_js_WEBPACK_IMPORTED_MODULE_159_/* ["default"] */ .A,
-    'krakenfutures': ccxt_src_pro_krakenfutures_js_WEBPACK_IMPORTED_MODULE_160_/* ["default"] */ .A,
-    'kucoin': ccxt_src_pro_kucoin_js_WEBPACK_IMPORTED_MODULE_161_/* ["default"] */ .A,
-    'kucoinfutures': ccxt_src_pro_kucoinfutures_js_WEBPACK_IMPORTED_MODULE_162_/* ["default"] */ .A,
-    'lbank': ccxt_src_pro_lbank_js_WEBPACK_IMPORTED_MODULE_163_/* ["default"] */ .A,
-    'luno': ccxt_src_pro_luno_js_WEBPACK_IMPORTED_MODULE_164_/* ["default"] */ .A,
-    'mexc': ccxt_src_pro_mexc_js_WEBPACK_IMPORTED_MODULE_165_/* ["default"] */ .A,
-    'modetrade': ccxt_src_pro_modetrade_js_WEBPACK_IMPORTED_MODULE_166_/* ["default"] */ .A,
-    'myokx': ccxt_src_pro_myokx_js_WEBPACK_IMPORTED_MODULE_167_/* ["default"] */ .A,
-    'ndax': ccxt_src_pro_ndax_js_WEBPACK_IMPORTED_MODULE_168_/* ["default"] */ .A,
-    'okx': ccxt_src_pro_okx_js_WEBPACK_IMPORTED_MODULE_169_/* ["default"] */ .A,
-    'okxus': ccxt_src_pro_okxus_js_WEBPACK_IMPORTED_MODULE_170_/* ["default"] */ .A,
-    'onetrading': ccxt_src_pro_onetrading_js_WEBPACK_IMPORTED_MODULE_171_/* ["default"] */ .A,
-    'oxfun': ccxt_src_pro_oxfun_js_WEBPACK_IMPORTED_MODULE_172_/* ["default"] */ .A,
-    'p2b': ccxt_src_pro_p2b_js_WEBPACK_IMPORTED_MODULE_173_/* ["default"] */ .A,
-    'paradex': ccxt_src_pro_paradex_js_WEBPACK_IMPORTED_MODULE_174_/* ["default"] */ .A,
-    'phemex': ccxt_src_pro_phemex_js_WEBPACK_IMPORTED_MODULE_175_/* ["default"] */ .A,
-    'poloniex': ccxt_src_pro_poloniex_js_WEBPACK_IMPORTED_MODULE_176_/* ["default"] */ .A,
-    'probit': ccxt_src_pro_probit_js_WEBPACK_IMPORTED_MODULE_177_/* ["default"] */ .A,
-    'toobit': ccxt_src_pro_toobit_js_WEBPACK_IMPORTED_MODULE_178_/* ["default"] */ .A,
-    'upbit': ccxt_src_pro_upbit_js_WEBPACK_IMPORTED_MODULE_179_/* ["default"] */ .A,
-    'whitebit': ccxt_src_pro_whitebit_js_WEBPACK_IMPORTED_MODULE_180_/* ["default"] */ .A,
-    'woo': ccxt_src_pro_woo_js_WEBPACK_IMPORTED_MODULE_181_/* ["default"] */ .A,
-    'woofipro': ccxt_src_pro_woofipro_js_WEBPACK_IMPORTED_MODULE_182_/* ["default"] */ .A,
-    'xt': ccxt_src_pro_xt_js_WEBPACK_IMPORTED_MODULE_183_/* ["default"] */ .A,
+    'alpaca': ccxt_src_pro_alpaca_js_WEBPACK_IMPORTED_MODULE_110_/* ["default"] */ .A,
+    'apex': ccxt_src_pro_apex_js_WEBPACK_IMPORTED_MODULE_111_/* ["default"] */ .A,
+    'arkham': ccxt_src_pro_arkham_js_WEBPACK_IMPORTED_MODULE_112_/* ["default"] */ .A,
+    'ascendex': ccxt_src_pro_ascendex_js_WEBPACK_IMPORTED_MODULE_113_/* ["default"] */ .A,
+    'backpack': ccxt_src_pro_backpack_js_WEBPACK_IMPORTED_MODULE_114_/* ["default"] */ .A,
+    'bequant': ccxt_src_pro_bequant_js_WEBPACK_IMPORTED_MODULE_115_/* ["default"] */ .A,
+    'binance': ccxt_src_pro_binance_js_WEBPACK_IMPORTED_MODULE_116_/* ["default"] */ .A,
+    'binancecoinm': ccxt_src_pro_binancecoinm_js_WEBPACK_IMPORTED_MODULE_117_/* ["default"] */ .A,
+    'binanceus': ccxt_src_pro_binanceus_js_WEBPACK_IMPORTED_MODULE_118_/* ["default"] */ .A,
+    'binanceusdm': ccxt_src_pro_binanceusdm_js_WEBPACK_IMPORTED_MODULE_119_/* ["default"] */ .A,
+    'bingx': ccxt_src_pro_bingx_js_WEBPACK_IMPORTED_MODULE_120_/* ["default"] */ .A,
+    'bitfinex': ccxt_src_pro_bitfinex_js_WEBPACK_IMPORTED_MODULE_121_/* ["default"] */ .A,
+    'bitget': ccxt_src_pro_bitget_js_WEBPACK_IMPORTED_MODULE_122_/* ["default"] */ .A,
+    'bithumb': ccxt_src_pro_bithumb_js_WEBPACK_IMPORTED_MODULE_123_/* ["default"] */ .A,
+    'bitmart': ccxt_src_pro_bitmart_js_WEBPACK_IMPORTED_MODULE_124_/* ["default"] */ .A,
+    'bitmex': ccxt_src_pro_bitmex_js_WEBPACK_IMPORTED_MODULE_125_/* ["default"] */ .A,
+    'bitopro': ccxt_src_pro_bitopro_js_WEBPACK_IMPORTED_MODULE_126_/* ["default"] */ .A,
+    'bitrue': ccxt_src_pro_bitrue_js_WEBPACK_IMPORTED_MODULE_127_/* ["default"] */ .A,
+    'bitstamp': ccxt_src_pro_bitstamp_js_WEBPACK_IMPORTED_MODULE_128_/* ["default"] */ .A,
+    'bittrade': ccxt_src_pro_bittrade_js_WEBPACK_IMPORTED_MODULE_129_/* ["default"] */ .A,
+    'bitvavo': ccxt_src_pro_bitvavo_js_WEBPACK_IMPORTED_MODULE_130_/* ["default"] */ .A,
+    'blockchaincom': ccxt_src_pro_blockchaincom_js_WEBPACK_IMPORTED_MODULE_131_/* ["default"] */ .A,
+    'blofin': ccxt_src_pro_blofin_js_WEBPACK_IMPORTED_MODULE_132_/* ["default"] */ .A,
+    'bybit': ccxt_src_pro_bybit_js_WEBPACK_IMPORTED_MODULE_133_/* ["default"] */ .A,
+    'cex': ccxt_src_pro_cex_js_WEBPACK_IMPORTED_MODULE_134_/* ["default"] */ .A,
+    'coinbase': ccxt_src_pro_coinbase_js_WEBPACK_IMPORTED_MODULE_135_/* ["default"] */ .A,
+    'coinbaseadvanced': ccxt_src_pro_coinbaseadvanced_js_WEBPACK_IMPORTED_MODULE_136_/* ["default"] */ .A,
+    'coinbaseexchange': ccxt_src_pro_coinbaseexchange_js_WEBPACK_IMPORTED_MODULE_137_/* ["default"] */ .A,
+    'coinbaseinternational': ccxt_src_pro_coinbaseinternational_js_WEBPACK_IMPORTED_MODULE_138_/* ["default"] */ .A,
+    'coincatch': ccxt_src_pro_coincatch_js_WEBPACK_IMPORTED_MODULE_139_/* ["default"] */ .A,
+    'coincheck': ccxt_src_pro_coincheck_js_WEBPACK_IMPORTED_MODULE_140_/* ["default"] */ .A,
+    'coinex': ccxt_src_pro_coinex_js_WEBPACK_IMPORTED_MODULE_141_/* ["default"] */ .A,
+    'coinone': ccxt_src_pro_coinone_js_WEBPACK_IMPORTED_MODULE_142_/* ["default"] */ .A,
+    'cryptocom': ccxt_src_pro_cryptocom_js_WEBPACK_IMPORTED_MODULE_143_/* ["default"] */ .A,
+    'deepcoin': ccxt_src_pro_deepcoin_js_WEBPACK_IMPORTED_MODULE_144_/* ["default"] */ .A,
+    'defx': ccxt_src_pro_defx_js_WEBPACK_IMPORTED_MODULE_145_/* ["default"] */ .A,
+    'deribit': ccxt_src_pro_deribit_js_WEBPACK_IMPORTED_MODULE_146_/* ["default"] */ .A,
+    'derive': ccxt_src_pro_derive_js_WEBPACK_IMPORTED_MODULE_147_/* ["default"] */ .A,
+    'dydx': ccxt_src_pro_dydx_js_WEBPACK_IMPORTED_MODULE_148_/* ["default"] */ .A,
+    'exmo': ccxt_src_pro_exmo_js_WEBPACK_IMPORTED_MODULE_149_/* ["default"] */ .A,
+    'gate': ccxt_src_pro_gate_js_WEBPACK_IMPORTED_MODULE_150_/* ["default"] */ .A,
+    'gateio': ccxt_src_pro_gateio_js_WEBPACK_IMPORTED_MODULE_151_/* ["default"] */ .A,
+    'gemini': ccxt_src_pro_gemini_js_WEBPACK_IMPORTED_MODULE_152_/* ["default"] */ .A,
+    'hashkey': ccxt_src_pro_hashkey_js_WEBPACK_IMPORTED_MODULE_153_/* ["default"] */ .A,
+    'hitbtc': ccxt_src_pro_hitbtc_js_WEBPACK_IMPORTED_MODULE_154_/* ["default"] */ .A,
+    'hollaex': ccxt_src_pro_hollaex_js_WEBPACK_IMPORTED_MODULE_155_/* ["default"] */ .A,
+    'htx': ccxt_src_pro_htx_js_WEBPACK_IMPORTED_MODULE_156_/* ["default"] */ .A,
+    'huobi': ccxt_src_pro_huobi_js_WEBPACK_IMPORTED_MODULE_157_/* ["default"] */ .A,
+    'hyperliquid': ccxt_src_pro_hyperliquid_js_WEBPACK_IMPORTED_MODULE_158_/* ["default"] */ .A,
+    'independentreserve': ccxt_src_pro_independentreserve_js_WEBPACK_IMPORTED_MODULE_159_/* ["default"] */ .A,
+    'kraken': ccxt_src_pro_kraken_js_WEBPACK_IMPORTED_MODULE_160_/* ["default"] */ .A,
+    'krakenfutures': ccxt_src_pro_krakenfutures_js_WEBPACK_IMPORTED_MODULE_161_/* ["default"] */ .A,
+    'kucoin': ccxt_src_pro_kucoin_js_WEBPACK_IMPORTED_MODULE_162_/* ["default"] */ .A,
+    'kucoinfutures': ccxt_src_pro_kucoinfutures_js_WEBPACK_IMPORTED_MODULE_163_/* ["default"] */ .A,
+    'lbank': ccxt_src_pro_lbank_js_WEBPACK_IMPORTED_MODULE_164_/* ["default"] */ .A,
+    'luno': ccxt_src_pro_luno_js_WEBPACK_IMPORTED_MODULE_165_/* ["default"] */ .A,
+    'mexc': ccxt_src_pro_mexc_js_WEBPACK_IMPORTED_MODULE_166_/* ["default"] */ .A,
+    'modetrade': ccxt_src_pro_modetrade_js_WEBPACK_IMPORTED_MODULE_167_/* ["default"] */ .A,
+    'myokx': ccxt_src_pro_myokx_js_WEBPACK_IMPORTED_MODULE_168_/* ["default"] */ .A,
+    'ndax': ccxt_src_pro_ndax_js_WEBPACK_IMPORTED_MODULE_169_/* ["default"] */ .A,
+    'okx': ccxt_src_pro_okx_js_WEBPACK_IMPORTED_MODULE_170_/* ["default"] */ .A,
+    'okxus': ccxt_src_pro_okxus_js_WEBPACK_IMPORTED_MODULE_171_/* ["default"] */ .A,
+    'onetrading': ccxt_src_pro_onetrading_js_WEBPACK_IMPORTED_MODULE_172_/* ["default"] */ .A,
+    'oxfun': ccxt_src_pro_oxfun_js_WEBPACK_IMPORTED_MODULE_173_/* ["default"] */ .A,
+    'p2b': ccxt_src_pro_p2b_js_WEBPACK_IMPORTED_MODULE_174_/* ["default"] */ .A,
+    'paradex': ccxt_src_pro_paradex_js_WEBPACK_IMPORTED_MODULE_175_/* ["default"] */ .A,
+    'phemex': ccxt_src_pro_phemex_js_WEBPACK_IMPORTED_MODULE_176_/* ["default"] */ .A,
+    'poloniex': ccxt_src_pro_poloniex_js_WEBPACK_IMPORTED_MODULE_177_/* ["default"] */ .A,
+    'probit': ccxt_src_pro_probit_js_WEBPACK_IMPORTED_MODULE_178_/* ["default"] */ .A,
+    'thalex': ccxt_src_pro_thalex_js_WEBPACK_IMPORTED_MODULE_179_/* ["default"] */ .A,
+    'toobit': ccxt_src_pro_toobit_js_WEBPACK_IMPORTED_MODULE_180_/* ["default"] */ .A,
+    'upbit': ccxt_src_pro_upbit_js_WEBPACK_IMPORTED_MODULE_181_/* ["default"] */ .A,
+    'whitebit': ccxt_src_pro_whitebit_js_WEBPACK_IMPORTED_MODULE_182_/* ["default"] */ .A,
+    'woo': ccxt_src_pro_woo_js_WEBPACK_IMPORTED_MODULE_183_/* ["default"] */ .A,
+    'woofipro': ccxt_src_pro_woofipro_js_WEBPACK_IMPORTED_MODULE_184_/* ["default"] */ .A,
+    'xt': ccxt_src_pro_xt_js_WEBPACK_IMPORTED_MODULE_185_/* ["default"] */ .A,
 };
 for (const exchange in ccxt_pro) {
     // const ccxtExchange = exchanges[exchange]
@@ -445081,7 +446682,7 @@ for (const exchange in ccxt_pro) {
 ccxt_pro.exchanges = Object.keys(ccxt_pro);
 ccxt_pro['Exchange'] = ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_/* .Exchange */ .k; // now the same for rest and ts
 //-----------------------------------------------------------------------------
-const ccxt_ccxt = Object.assign({ version: ccxt_version, Exchange: ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_/* .Exchange */ .k, Precise: ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_184_/* .Precise */ .Y, 'exchanges': Object.keys(ccxt_exchanges), 'pro': ccxt_pro }, ccxt_exchanges, ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_185_, ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_186_);
+const ccxt_ccxt = Object.assign({ version: ccxt_version, Exchange: ccxt_src_base_Exchange_js_WEBPACK_IMPORTED_MODULE_0_/* .Exchange */ .k, Precise: ccxt_src_base_Precise_js_WEBPACK_IMPORTED_MODULE_186_/* .Precise */ .Y, 'exchanges': Object.keys(ccxt_exchanges), 'pro': ccxt_pro }, ccxt_exchanges, ccxt_src_base_functions_js_WEBPACK_IMPORTED_MODULE_187_, ccxt_src_base_errors_js_WEBPACK_IMPORTED_MODULE_188_);
 
 /* harmony default export */ const ts_ccxt = (ccxt_ccxt);
 //-----------------------------------------------------------------------------
